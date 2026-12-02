@@ -67,6 +67,8 @@ test('production UI fits Aa controls, preserves canvas on immersion, and keeps d
         check(status.getBoundingClientRect().top>=toolbar.getBoundingClientRect().bottom-1,'status below controls');
         check(root.getBoundingClientRect().top>=topToolbar.getBoundingClientRect().bottom+4,'appearance anchored below top toolbar');
         check(topToolbar.contains(document.getElementById('btn-appearance')),'appearance belongs to top toolbar');
+        check(!document.getElementById('btn-open')&&!document.getElementById('btn-hide-chrome'),'no open-file or separate immersion controls');
+        check(document.getElementById('btn-toc').parentElement===document.getElementById('btn-notes').parentElement,'contents and highlights grouped together');
         check(!document.getElementById('reader-footer').querySelector('.reading-tools'),'footer only contains progress controls');
         document.body.classList.remove('chrome-visible');
         check(JSON.stringify(canvas.getBoundingClientRect().toJSON())===before,'immersion changes layout');

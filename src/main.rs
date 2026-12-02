@@ -132,11 +132,7 @@ fn open_preferences(cx: &mut App) {
     );
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::centered(size(px(620.), px(780.)), cx)),
-        titlebar: Some(TitlebarOptions {
-            title: Some("阅读默认设置".into()),
-            appears_transparent: true,
-            ..Default::default()
-        }),
+        titlebar: Some(ui::reader_titlebar("阅读默认设置".into())),
         ..Default::default()
     };
     match gpui_kit::open_window(options, cx, move |window, cx| {
@@ -343,11 +339,7 @@ fn open_reader_for_entry(entry: HistoryEntry, self_test: bool, cx: &mut App) -> 
     };
     let options = WindowOptions {
         window_bounds: Some(window_bounds),
-        titlebar: Some(TitlebarOptions {
-            title: Some(title.into()),
-            appears_transparent: true,
-            ..Default::default()
-        }),
+        titlebar: Some(ui::reader_titlebar(title.into())),
         ..Default::default()
     };
     let log_ipc = cfg!(debug_assertions) || self_test;

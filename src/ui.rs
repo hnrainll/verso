@@ -6,7 +6,7 @@ use std::borrow::Cow;
 
 // IconName includes the full catalog, while Assets embeds only the toolkit defaults.
 // Explicitly include our extra icons without shipping the entire Lucide catalog.
-gpui_kit::assets::icon_assets!(ReaderIcons, [ListTree, NotebookPen, Type, Minimize2, X]);
+gpui_kit::assets::icon_assets!(ReaderIcons, [ListTree, NotebookPen, Type, Clock, X]);
 
 pub struct AppAssets;
 
@@ -44,6 +44,16 @@ pub const TOOLBAR: f32 = 50.;
 pub const READING_TOOLBAR: f32 = 44.;
 pub const STATUS_BAR: f32 = 28.;
 pub const RADIUS: f32 = 8.;
+
+// Standard macOS window buttons are 14 logical pixels tall. Their inset must
+// place their centers on the same axis as our 50px toolbar controls.
+pub fn reader_titlebar(title: SharedString) -> TitlebarOptions {
+    TitlebarOptions {
+        title: Some(title),
+        appears_transparent: true,
+        traffic_light_position: Some(point(px(12.), px((TOOLBAR - 14.) / 2.))),
+    }
+}
 
 pub fn init(cx: &mut App) {
     use gpui_kit::component::Theme;

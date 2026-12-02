@@ -34,7 +34,7 @@ body.chrome-visible .quiet-progress { opacity: 0; }
 body.chrome-visible .topbar, body.chrome-visible .reading-progress-controls, body.chrome-visible .reading-status { opacity: 1; visibility: visible; pointer-events: auto; }
 
 .topbar-group, .bottom-group { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
-.topbar > .topbar-group { width: 168px; }
+.topbar > .topbar-group { width: 128px; }
 .topbar-group.right { justify-content: flex-end; }
 .icon-btn { width: var(--ui-control); height: var(--ui-control); display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; border-radius: var(--ui-radius-sm); color: var(--ui-muted); }
 .icon-btn:hover:enabled { background: var(--ui-hover); color: var(--ui-text); }

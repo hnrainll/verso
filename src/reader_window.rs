@@ -537,7 +537,7 @@ impl Render for ReaderWindow {
                     }))
                     .child(
                         h_flex()
-                            .w(px(168.))
+                            .w(px(208.))
                             .h_full()
                             .flex_shrink_0()
                             .items_center()
@@ -553,8 +553,8 @@ impl Render for ReaderWindow {
                                 bar.child(
                                     ui::icon_button(
                                         "history",
-                                        IconName::ArrowLeft,
-                                        "返回最近阅读（⇧⌘O）",
+                                        IconName::Clock,
+                                        "最近阅读（⇧⌘O）",
                                         cx,
                                     )
                                     .on_click(|_, _, cx| cx.defer(open_or_focus_history_window)),
@@ -564,6 +564,15 @@ impl Render for ReaderWindow {
                                         .on_click(
                                             cx.listener(|this, _, _, cx| this.send("toc", cx)),
                                         ),
+                                )
+                                .child(
+                                    ui::icon_button(
+                                        "notes",
+                                        IconName::NotebookPen,
+                                        "高亮与笔记（⇧⌘N）",
+                                        cx,
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| this.send("notes", cx))),
                                 )
                             }),
                     )
@@ -606,31 +615,13 @@ impl Render for ReaderWindow {
                     )
                     .child(
                         h_flex()
-                            .w(px(168.))
+                            .w(px(208.))
                             .h_full()
                             .flex_shrink_0()
                             .items_center()
                             .justify_end()
                             .when(self.book_id > 0 && self.chrome_visible, |bar| {
                                 bar.child(
-                                    ui::icon_button(
-                                        "open-book",
-                                        IconName::FolderOpen,
-                                        "打开电子书（⌘O）",
-                                        cx,
-                                    )
-                                    .on_click(|_, _, cx| prompt_open_books(cx)),
-                                )
-                                .child(
-                                    ui::icon_button(
-                                        "notes",
-                                        IconName::NotebookPen,
-                                        "高亮与笔记（⇧⌘N）",
-                                        cx,
-                                    )
-                                    .on_click(cx.listener(|this, _, _, cx| this.send("notes", cx))),
-                                )
-                                .child(
                                     ui::icon_button(
                                         "appearance",
                                         IconName::Type,
@@ -639,17 +630,6 @@ impl Render for ReaderWindow {
                                     )
                                     .on_click(
                                         cx.listener(|this, _, _, cx| this.send("appearance", cx)),
-                                    ),
-                                )
-                                .child(
-                                    ui::icon_button(
-                                        "immersive",
-                                        IconName::Minimize2,
-                                        "沉浸阅读（Esc）",
-                                        cx,
-                                    )
-                                    .on_click(
-                                        cx.listener(|this, _, _, cx| this.send("hide-chrome", cx)),
                                     ),
                                 )
                             }),

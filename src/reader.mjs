@@ -769,8 +769,6 @@ btnToc.onclick = () => showPanel('toc')
 btnNotes.onclick = () => showPanel('notes')
 btnAppearance.onclick = toggleAppearance
 document.getElementById('btn-history').onclick = () => report('show-history')
-document.getElementById('btn-open').onclick = () => report('open-file')
-document.getElementById('btn-hide-chrome').onclick = () => setChromeVisible(false)
 document.getElementById('btn-close-panel').onclick = closePanel
 tabToc.onclick = () => { if (panelKind !== 'toc') showPanel('toc') }
 tabNotes.onclick = () => { if (panelKind !== 'notes') showPanel('notes') }
