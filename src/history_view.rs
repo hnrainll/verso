@@ -681,7 +681,7 @@ impl HistoryView {
                             .tooltip(move |window, cx| {
                                 Tooltip::new(title.clone()).build(window, cx)
                             })
-                            .child(entry.title.clone()),
+                            .child(ui::ellipsis_text(entry.title.clone())),
                     )
                     .child(
                         div()
@@ -692,11 +692,11 @@ impl HistoryView {
                             .truncate()
                             .text_size(px(ui::SMALL))
                             .text_color(rgb(ui::MUTED))
-                            .child(if entry.author.is_empty() {
+                            .child(ui::ellipsis_text(if entry.author.is_empty() {
                                 "作者未知".to_owned()
                             } else {
                                 entry.author.clone()
-                            }),
+                            })),
                     )
                     .child(
                         h_flex()
@@ -730,19 +730,21 @@ impl HistoryView {
                             )
                             .child(
                                 div()
+                                    .w_0()
                                     .flex_1()
                                     .min_w_0()
+                                    .h_full()
                                     .truncate()
                                     .text_size(px(ui::SMALL))
                                     .text_color(rgb(ui::FAINT))
-                                    .child(if exists {
+                                    .child(ui::ellipsis_text(if exists {
                                         entry
                                             .chapter_title
                                             .clone()
                                             .unwrap_or_else(|| "尚未开始阅读".into())
                                     } else {
                                         "文件已移动 · 点击重新定位".into()
-                                    }),
+                                    })),
                             ),
                     ),
             )

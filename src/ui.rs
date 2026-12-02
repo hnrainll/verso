@@ -104,6 +104,77 @@ pub fn icon_button(id: impl Into<ElementId>, icon: IconName, tooltip: &str, cx: 
         )
 }
 
+/// Lay out a single line against its final pixel bounds, rather than an
+/// unconstrained intrinsic width supplied by a nested flex/block measurement.
+/// The surrounding div keeps the full text for its tooltip and interaction.
+pub fn ellipsis_text(text: impl Into<SharedString>) -> impl IntoElement {
+    let text = text.into();
+    // Metadata occasionally contains newlines; this is always a single UI row.
+    let text: SharedString = text.replace(['\n', '\r'], " ").into();
+    canvas(
+        move |bounds, window, _cx| {
+            let style = window.text_style();
+            let font_size = style.font_size.to_pixels(window.rem_size());
+            let runs = [style.to_run(text.len())];
+            let full_line = window
+                .text_system()
+                .shape_line(text.clone(), font_size, &runs, None);
+            if full_line.width <= bounds.size.width {
+                return full_line;
+            }
+            let ellipsis: SharedString = "…".into();
+            let mut run = style.to_run(ellipsis.len());
+            let suffix = window
+                .text_system()
+                .shape_line(ellipsis, font_size, &[run.clone()], None);
+            if suffix.width > bounds.size.width {
+                return window
+                    .text_system()
+                    .shape_line("".into(), font_size, &[], None);
+            }
+            // Use the shaped glyph positions, including fallback fonts. The
+            // toolkit's per-character estimate can undercount Chinese widths.
+            let mut end = full_line
+                .index_for_x(bounds.size.width - suffix.width)
+                .unwrap_or(0);
+            loop {
+                let shortened: SharedString = format!("{}…", &text[..end]).into();
+                run.len = shortened.len();
+                let line =
+                    window
+                        .text_system()
+                        .shape_line(shortened, font_size, &[run.clone()], None);
+                if line.width <= bounds.size.width || end == 0 {
+                    return line;
+                }
+                // Appending the suffix can affect shaping at the join. Retreat
+                // by a complete glyph cluster until the entire line fits.
+                end = full_line
+                    .runs
+                    .iter()
+                    .flat_map(|run| &run.glyphs)
+                    .map(|glyph| glyph.index)
+                    .filter(|index| *index < end)
+                    .max()
+                    .unwrap_or(0);
+            }
+        },
+        |bounds, line, window, cx| {
+            if let Err(error) = line.paint(
+                bounds.origin,
+                bounds.size.height,
+                TextAlign::Left,
+                None,
+                window,
+                cx,
+            ) {
+                eprintln!("绘制单行文本失败：{error}");
+            }
+        },
+    )
+    .size_full()
+}
+
 pub fn css_tokens() -> String {
     format!(
         ":root{{--ui-bg:#{BACKGROUND:06x};--ui-secondary:#{SECONDARY:06x};--ui-hover:#{HOVER:06x};--ui-selected:#{SELECTED:06x};--ui-border:#{BORDER:06x};--ui-text:#{TEXT:06x};--ui-muted:#{MUTED:06x};--ui-faint:#{FAINT:06x};--ui-action:#{ACTION:06x};--ui-on-action:#{BACKGROUND:06x};--ui-reader-ink:#{ACTION:06x};--ui-title:{TITLE}px;--ui-section:15px;--ui-body:{BODY}px;--ui-small:{SMALL}px;--ui-icon:18px;--ui-control:{CONTROL}px;--ui-radius:{RADIUS}px;--ui-radius-sm:6px;--ui-radius-popover:12px;--ui-toolbar:{TOOLBAR}px;--ui-bottom:{READING_TOOLBAR}px;--ui-status:{STATUS_BAR}px;--ui-sidebar:280px;--ui-popover:360px;--ui-motion:150ms;--space-1:4px;--space-2:8px;--space-3:12px;--space-4:16px;--space-6:24px;--space-8:32px;--space-12:48px;--ui-font:-apple-system,BlinkMacSystemFont,'SF Pro Text','PingFang SC',sans-serif;}}"
