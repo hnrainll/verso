@@ -662,12 +662,19 @@ impl HistoryView {
             })
             .child(
                 v_flex()
+                    .w_0()
                     .flex_1()
                     .min_w_0()
-                    .gap(px(6.))
+                    .h(px(80.))
+                    .overflow_hidden()
+                    .justify_between()
                     .child(
                         div()
                             .id(("title", id as usize))
+                            .w_full()
+                            .min_w_0()
+                            .h(px(20.))
+                            .line_height(px(20.))
                             .truncate()
                             .text_size(px(14.))
                             .font_weight(FontWeight::SEMIBOLD)
@@ -678,6 +685,10 @@ impl HistoryView {
                     )
                     .child(
                         div()
+                            .w_full()
+                            .min_w_0()
+                            .h(px(18.))
+                            .line_height(px(18.))
                             .truncate()
                             .text_size(px(ui::SMALL))
                             .text_color(rgb(ui::MUTED))
@@ -689,6 +700,10 @@ impl HistoryView {
                     )
                     .child(
                         h_flex()
+                            .w_full()
+                            .h(px(18.))
+                            .line_height(px(18.))
+                            .overflow_hidden()
                             .gap(px(8.))
                             .items_center()
                             .min_w_0()
@@ -733,11 +748,17 @@ impl HistoryView {
             )
             .child(
                 v_flex()
+                    .w(px(100.))
+                    .h(px(80.))
                     .items_end()
-                    .gap(px(8.))
+                    .justify_between()
                     .flex_shrink_0()
                     .child(
                         div()
+                            .w_full()
+                            .h(px(20.))
+                            .line_height(px(20.))
+                            .text_right()
                             .text_size(px(ui::SMALL))
                             .text_color(rgb(ui::FAINT))
                             .child(row.short_time.clone()),
@@ -831,13 +852,14 @@ impl Render for HistoryView {
                     .child(
                         h_flex()
                             .h(px(64.))
+                            .px(px(16.))
                             .items_center()
                             .justify_between()
                             .gap(px(16.))
                             .child(
                                 h_flex()
                                     .gap(px(12.))
-                                    .items_baseline()
+                                    .items_center()
                                     .child(
                                         div()
                                             .text_size(px(ui::TITLE))

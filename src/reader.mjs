@@ -1,5 +1,6 @@
 import '/foliate-js/view.js'
 import { Overlayer } from '/foliate-js/overlayer.js'
+import { createReaderChrome } from '/reader-chrome.mjs'
 import { applyTypography } from '/reader-typography.mjs'
 import { factorySettings, publisherPatch, resolveSettings, createSettingsPanel } from '/reader-settings.mjs'
 
@@ -70,8 +71,6 @@ let annotationSectionByCfi = new Map()
 let unindexedAnnotations = new Map()
 let settings = { ...defaultSettings }
 let chromeVisible = false
-let immersiveMode = false
-let chromeHideTimer = null
 let lastAnnotationClickAt = 0
 
 const RELOCATE_DEBOUNCE_MS = 350
@@ -160,27 +159,26 @@ document.querySelector('.topbar').addEventListener('dblclick', event => {
   report('window-double-click')
 })
 
-function setChromeVisible(visible) {
-  if (chromeVisible === visible) return
-  chromeVisible = visible
-  if (!visible) immersiveMode = true
-  report('ui-state', { visible, title: bookTitleEl.textContent })
-  document.body.classList.toggle('chrome-visible', visible)
-  if (!visible) closeAppearance()
-}
-
-function toggleChrome() {
-  immersiveMode = chromeVisible
-  setChromeVisible(!chromeVisible)
-}
+const readerChrome = createReaderChrome({
+  onChange: visible => {
+    chromeVisible = visible
+    report('ui-state', { visible, title: bookTitleEl.textContent })
+    document.body.classList.toggle('chrome-visible', visible)
+    if (!visible) closeAppearance()
+  },
+  isBusy: () => Boolean(panelKind || appearancePopover.classList.contains('open')
+    || selectionTools.classList.contains('open') || scrubbing),
+})
+document.getElementById('reading-toolbar').addEventListener('focusin', () => pinChrome())
+function setChromeVisible(visible) { if (visible) readerChrome.show(); else readerChrome.hide() }
+function pinChrome() { readerChrome.show({ pin: true }) }
+function toggleChrome() { readerChrome.toggle() }
 function revealChromeAtEdge(event, doc = document) {
-  if (!immersiveMode || preferencesMode || scrubbing) return
+  if (preferencesMode || scrubbing) return
   const offset = doc === document ? 0 : doc.defaultView.frameElement?.getBoundingClientRect().top || 0
   const y = event.clientY + offset
-  clearTimeout(chromeHideTimer)
-  if (y < 24 || y > window.innerHeight - 48) setChromeVisible(true)
-  else if (!panelKind && !appearancePopover.classList.contains('open') && !selectionTools.classList.contains('open'))
-    chromeHideTimer = setTimeout(() => setChromeVisible(false), 700)
+  const footer = document.getElementById('reader-footer').getBoundingClientRect()
+  readerChrome.pointer(y < 24 || y >= footer.top)
 }
 document.addEventListener('mousemove', event => revealChromeAtEdge(event))
 
@@ -209,7 +207,7 @@ function toggleAppearance() {
   if (preferencesMode) return
   const opening = !appearancePopover.classList.contains('open')
   if (opening) {
-    setChromeVisible(true)
+    pinChrome()
     closePanel()
     hideSelectionTools()
     appearancePopover.classList.add('open')
@@ -240,7 +238,7 @@ function showPanel(kind) {
   }
   closeAppearance()
   hideSelectionTools()
-  setChromeVisible(true)
+  pinChrome()
   panelKind = kind
   btnToc.setAttribute('aria-expanded', String(kind === 'toc'))
   btnNotes.setAttribute('aria-expanded', String(kind === 'notes'))
@@ -877,7 +875,13 @@ async function runSelfTest() {
     await settleSelfTestLayout()
     if (JSON.stringify(reader.getBoundingClientRect().toJSON()) !== canvasBefore || view.lastLocation?.cfi !== cfiBefore)
       throw new Error('沉浸模式改变了阅读区域或位置')
+    readerChrome.hide()
+    readerChrome.pointer(true)
+    readerChrome.pointer(false)
     toggleAppearance()
+    await new Promise(resolve => setTimeout(resolve, 850))
+    if (!appearancePopover.classList.contains('open') || !chromeVisible) throw new Error('设置被自动隐藏计时器关闭')
+    if (getComputedStyle(document.getElementById('reading-status')).visibility !== 'visible') throw new Error('阅读状态栏不应被隐藏')
     if (appearancePopover.getBoundingClientRect().width > 360.5) throw new Error('外观浮层宽度不正确')
     closeAppearance()
     report('self-test-chrome', { stableCanvas: true, stableCfi: true, nativeToolbar: Boolean(window.versoNativeToolbar) })

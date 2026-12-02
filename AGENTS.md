@@ -11,6 +11,7 @@
 - `src/reader_window.rs`：多窗口阅读器（`ReaderWindow`）与 WebView IPC 消息处理（含 `foliate-js` 元数据/封面回传）。
 - `src/server.rs`：loopback 本地资源 HTTP 服务与内嵌 `foliate-js/` 资源。
 - `src/settings.rs`：阅读默认与本书覆盖设置（`ReadingPreferences`）、校验及旧版设置迁移。
+- `src/reader-chrome.mjs`：阅读工具栏显隐与沉浸状态；打开设置时固定显示，自动隐藏回调必须检查当前交互状态。
 - `src/reader-settings.mjs`：独立阅读默认窗口与本书阅读面板共用的设置控件。
 - `src/reader-typography.mjs`：原书样式快照、相对字号缩放与独立排版覆盖。
 - `src/reader.html`：目录、翻页、选字、高亮与阅读设置的网页端交互。

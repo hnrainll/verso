@@ -58,8 +58,17 @@ test('production UI fits Aa controls, preserves canvas on immersion, and keeps d
         advanced.open=true;
         check(document.getElementById('setting-contentWidth').getBoundingClientRect().width>0,'advanced values visible');
         const canvas=document.getElementById('reader');const before=JSON.stringify(canvas.getBoundingClientRect().toJSON());
+        const toolbar=document.getElementById('reading-toolbar');
+        const status=document.getElementById('reading-status');
+        const statusBefore=JSON.stringify(status.getBoundingClientRect().toJSON());
+        check(!status.querySelector('button,input,select,[role="slider"]'),'status is read-only');
+        check(toolbar.getBoundingClientRect().top>=canvas.getBoundingClientRect().bottom-1,'toolbar below canvas');
+        check(status.getBoundingClientRect().top>=toolbar.getBoundingClientRect().bottom-1,'status below controls');
+        check(root.getBoundingClientRect().bottom<=toolbar.getBoundingClientRect().top-4,'appearance anchored above toolbar');
         document.body.classList.remove('chrome-visible');
         check(JSON.stringify(canvas.getBoundingClientRect().toJSON())===before,'immersion changes layout');
+        check(getComputedStyle(status).visibility==='visible'&&getComputedStyle(status).opacity==='1','status remains visible');
+        check(JSON.stringify(status.getBoundingClientRect().toJSON())===statusBefore,'status position remains stable');
         document.body.classList.add('native-toolbar');
         check(canvas.getBoundingClientRect().top===0,'native toolbar does not duplicate web toolbar');
         check(getComputedStyle(document.querySelector('.topbar')).display==='none','duplicate toolbar hidden');

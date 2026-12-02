@@ -520,7 +520,6 @@ impl Render for ReaderWindow {
                     .w_full()
                     .flex_shrink_0()
                     .items_center()
-                    .gap(px(8.))
                     .px(px(12.))
                     .bg(rgb(ui::BACKGROUND))
                     .border_b_1()
@@ -531,30 +530,35 @@ impl Render for ReaderWindow {
                         }
                     }))
                     .child(
-                        div()
-                            .w(px(if window.is_fullscreen() { 0. } else { 68. }))
+                        h_flex()
+                            .w(px(120.))
                             .h_full()
                             .flex_shrink_0()
-                            .window_control_area(WindowControlArea::Drag),
-                    )
-                    .when(self.book_id > 0 && self.chrome_visible, |bar| {
-                        bar.child(
-                            ui::icon_button(
-                                "history",
-                                IconName::ArrowLeft,
-                                "返回最近阅读（⇧⌘O）",
-                                cx,
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .w(px(if window.is_fullscreen() { 0. } else { 68. }))
+                                    .h_full()
+                                    .flex_shrink_0()
+                                    .window_control_area(WindowControlArea::Drag),
                             )
-                            .on_click(|_, _, cx| cx.defer(open_or_focus_history_window)),
-                        )
-                        .child(
-                            ui::icon_button("toc", IconName::ListTree, "目录（⇧⌘T）", cx)
-                                .on_click(cx.listener(|this, _, _, cx| this.send("toc", cx))),
-                        )
-                    })
+                            .when(self.book_id > 0 && self.chrome_visible, |bar| {
+                                bar.child(
+                                    ui::icon_button(
+                                        "history",
+                                        IconName::ArrowLeft,
+                                        "返回最近阅读（⇧⌘O）",
+                                        cx,
+                                    )
+                                    .on_click(|_, _, cx| cx.defer(open_or_focus_history_window)),
+                                )
+                            }),
+                    )
                     .child(
                         div()
                             .id("reader-window-title")
+                            .w_0()
                             .flex_1()
                             .min_w_0()
                             .h_full()
@@ -574,7 +578,10 @@ impl Render for ReaderWindow {
                                 view.child(
                                     div()
                                         .id("native-book-title")
+                                        .w_full()
+                                        .min_w_0()
                                         .truncate()
+                                        .text_center()
                                         .text_size(px(13.))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(rgb(ui::TEXT))
@@ -585,41 +592,25 @@ impl Render for ReaderWindow {
                                 )
                             }),
                     )
-                    .when(self.book_id > 0 && self.chrome_visible, |bar| {
-                        bar.child(
-                            ui::icon_button(
-                                "open-book",
-                                IconName::FolderOpen,
-                                "打开电子书（⌘O）",
-                                cx,
-                            )
-                            .on_click(|_, _, cx| prompt_open_books(cx)),
-                        )
-                        .child(
-                            ui::icon_button(
-                                "notes",
-                                IconName::NotebookPen,
-                                "高亮与笔记（⇧⌘N）",
-                                cx,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| this.send("notes", cx))),
-                        )
-                        .child(
-                            ui::icon_button("appearance", IconName::Type, "阅读外观（⇧⌘A）", cx)
-                                .on_click(
-                                    cx.listener(|this, _, _, cx| this.send("appearance", cx)),
-                                ),
-                        )
-                        .child(
-                            ui::icon_button(
-                                "immersive",
-                                IconName::Minimize2,
-                                "沉浸阅读（Esc）",
-                                cx,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| this.send("hide-chrome", cx))),
-                        )
-                    }),
+                    .child(
+                        h_flex()
+                            .w(px(120.))
+                            .h_full()
+                            .flex_shrink_0()
+                            .items_center()
+                            .justify_end()
+                            .when(self.book_id > 0 && self.chrome_visible, |bar| {
+                                bar.child(
+                                    ui::icon_button(
+                                        "open-book",
+                                        IconName::FolderOpen,
+                                        "打开电子书（⌘O）",
+                                        cx,
+                                    )
+                                    .on_click(|_, _, cx| prompt_open_books(cx)),
+                                )
+                            }),
+                    ),
             )
             .child(div().flex_1().w_full().child(self.webview.clone()))
     }

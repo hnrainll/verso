@@ -41,6 +41,8 @@ pub const BODY: f32 = 13.;
 pub const SMALL: f32 = 12.;
 pub const CONTROL: f32 = 32.;
 pub const TOOLBAR: f32 = 50.;
+pub const READING_TOOLBAR: f32 = 44.;
+pub const STATUS_BAR: f32 = 28.;
 pub const RADIUS: f32 = 8.;
 
 pub fn init(cx: &mut App) {
@@ -94,7 +96,7 @@ pub fn icon_button(id: impl Into<ElementId>, icon: IconName, tooltip: &str, cx: 
 
 pub fn css_tokens() -> String {
     format!(
-        ":root{{--ui-bg:#{BACKGROUND:06x};--ui-secondary:#{SECONDARY:06x};--ui-hover:#{HOVER:06x};--ui-selected:#{SELECTED:06x};--ui-border:#{BORDER:06x};--ui-text:#{TEXT:06x};--ui-muted:#{MUTED:06x};--ui-faint:#{FAINT:06x};--ui-action:#{ACTION:06x};--ui-on-action:#{BACKGROUND:06x};--ui-reader-ink:#{ACTION:06x};--ui-title:{TITLE}px;--ui-section:15px;--ui-body:{BODY}px;--ui-small:{SMALL}px;--ui-icon:18px;--ui-control:{CONTROL}px;--ui-radius:{RADIUS}px;--ui-radius-sm:6px;--ui-radius-popover:12px;--ui-toolbar:{TOOLBAR}px;--ui-bottom:40px;--ui-sidebar:280px;--ui-popover:360px;--ui-motion:150ms;--space-1:4px;--space-2:8px;--space-3:12px;--space-4:16px;--space-6:24px;--space-8:32px;--space-12:48px;--ui-font:-apple-system,BlinkMacSystemFont,'SF Pro Text','PingFang SC',sans-serif;}}"
+        ":root{{--ui-bg:#{BACKGROUND:06x};--ui-secondary:#{SECONDARY:06x};--ui-hover:#{HOVER:06x};--ui-selected:#{SELECTED:06x};--ui-border:#{BORDER:06x};--ui-text:#{TEXT:06x};--ui-muted:#{MUTED:06x};--ui-faint:#{FAINT:06x};--ui-action:#{ACTION:06x};--ui-on-action:#{BACKGROUND:06x};--ui-reader-ink:#{ACTION:06x};--ui-title:{TITLE}px;--ui-section:15px;--ui-body:{BODY}px;--ui-small:{SMALL}px;--ui-icon:18px;--ui-control:{CONTROL}px;--ui-radius:{RADIUS}px;--ui-radius-sm:6px;--ui-radius-popover:12px;--ui-toolbar:{TOOLBAR}px;--ui-bottom:{READING_TOOLBAR}px;--ui-status:{STATUS_BAR}px;--ui-sidebar:280px;--ui-popover:360px;--ui-motion:150ms;--space-1:4px;--space-2:8px;--space-3:12px;--space-4:16px;--space-6:24px;--space-8:32px;--space-12:48px;--ui-font:-apple-system,BlinkMacSystemFont,'SF Pro Text','PingFang SC',sans-serif;}}"
     )
 }
 

@@ -197,6 +197,16 @@ fn serve_io<R: Read, W: Write>(
             include_bytes!("reader.css"),
         );
     }
+    if path == "/reader-chrome.mjs" {
+        return write_bytes_response(
+            writer,
+            "200 OK",
+            "text/javascript; charset=utf-8",
+            Some("public, max-age=3600"),
+            None,
+            include_bytes!("reader-chrome.mjs"),
+        );
+    }
     if path == "/reader-settings.mjs" {
         return write_bytes_response(
             writer,
