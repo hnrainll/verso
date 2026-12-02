@@ -56,8 +56,7 @@ impl Drop for ReaderServer {
 fn generate_random_token() -> String {
     let mut bytes = [0u8; 16];
     let mut rng = File::open("/dev/urandom").expect("无法打开系统随机源 /dev/urandom");
-    rng.read_exact(&mut bytes)
-        .expect("无法读取加密随机数");
+    rng.read_exact(&mut bytes).expect("无法读取加密随机数");
     let mut token = String::with_capacity(bytes.len() * 2);
     for b in bytes {
         let _ = write!(&mut token, "{b:02x}");
@@ -178,8 +177,35 @@ fn serve_io<R: Read, W: Write>(
         }
     }
 
+    if path == "/ui-tokens.css" {
+        return write_bytes_response(
+            writer,
+            "200 OK",
+            "text/css; charset=utf-8",
+            Some("public, max-age=3600"),
+            None,
+            crate::ui::css_tokens().as_bytes(),
+        );
+    }
+    if path == "/reader.css" {
+        return write_bytes_response(
+            writer,
+            "200 OK",
+            "text/css; charset=utf-8",
+            Some("public, max-age=3600"),
+            None,
+            include_bytes!("reader.css"),
+        );
+    }
     if path == "/reader-settings.mjs" {
-        return write_bytes_response(writer, "200 OK", "text/javascript; charset=utf-8", Some("public, max-age=3600"), None, include_bytes!("reader-settings.mjs"));
+        return write_bytes_response(
+            writer,
+            "200 OK",
+            "text/javascript; charset=utf-8",
+            Some("public, max-age=3600"),
+            None,
+            include_bytes!("reader-settings.mjs"),
+        );
     }
     if path == "/reader-typography.mjs" {
         return write_bytes_response(
@@ -261,7 +287,14 @@ fn serve_io<R: Read, W: Write>(
                         include_bytes!("reader.html"),
                     );
                 }
-                return write_bytes_response(writer, "404 Not Found", "text/plain", None, None, b"");
+                return write_bytes_response(
+                    writer,
+                    "404 Not Found",
+                    "text/plain",
+                    None,
+                    None,
+                    b"",
+                );
             } else if sub == "session.json" {
                 let session = books
                     .read()
@@ -377,11 +410,7 @@ fn shared_server() -> &'static SharedServer {
     })
 }
 
-pub fn start_server(
-    file_path: PathBuf,
-    mime_type: &'static str,
-    session: String,
-) -> ReaderServer {
+pub fn start_server(file_path: PathBuf, mime_type: &'static str, session: String) -> ReaderServer {
     let server = shared_server();
     let token = generate_random_token();
     if let Ok(mut guard) = server.books.write() {
@@ -478,6 +507,12 @@ mod tests {
         assert!(html.starts_with("HTTP/1.1 200 OK"));
         assert!(html.contains("<title>Verso</title>"));
         assert!(html.contains(r#"<script type="module" src="/reader.mjs"></script>"#));
+        for path in ["/ui-tokens.css", "/reader.css"] {
+            let css = simulate_get(path, &books);
+            assert!(css.starts_with("HTTP/1.1 200 OK"));
+            assert!(css.contains("Content-Type: text/css; charset=utf-8"));
+        }
+        assert!(simulate_get("/ui-tokens.css", &books).contains("--ui-bg:#ffffff"));
         assert!(html.contains("Content-Security-Policy: default-src 'none'; script-src 'self';"));
         assert!(html.contains("Cross-Origin-Resource-Policy: same-origin"));
         assert!(html.contains("Referrer-Policy: no-referrer"));
@@ -526,7 +561,9 @@ mod tests {
         assert!(evil_origin.starts_with("HTTP/1.1 403 Forbidden"));
 
         let post_req = simulate_raw(
-            &format!("POST /w/{token}/session.json HTTP/1.1\r\nHost: {TEST_HOST}\r\nConnection: close\r\n\r\n"),
+            &format!(
+                "POST /w/{token}/session.json HTTP/1.1\r\nHost: {TEST_HOST}\r\nConnection: close\r\n\r\n"
+            ),
             &books,
         );
         assert!(post_req.starts_with("HTTP/1.1 405 Method Not Allowed"));

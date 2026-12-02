@@ -14,7 +14,7 @@ const node = (tag, text, className) => {
   return el
 }
 
-export function createSettingsPanel(root, { defaultsMode, fonts, onPatch }) {
+export function createSettingsPanel(root, { defaultsMode, fonts, onPatch, onTheme = theme => onPatch({ theme }) }) {
   const controls = new Map()
   let state
   let group = root
@@ -26,7 +26,7 @@ export function createSettingsPanel(root, { defaultsMode, fonts, onPatch }) {
   heading.append(title, note, message)
   root.replaceChildren(heading)
   const status = (key, row) => {
-    if (!defaultsMode) {
+    if (!defaultsMode && key !== 'theme') {
       const source = node('span', '', 'settings-source')
       const reset = node('button', '↶', 'settings-inherit')
       reset.type = 'button'
@@ -75,6 +75,22 @@ export function createSettingsPanel(root, { defaultsMode, fonts, onPatch }) {
     input.setAttribute('aria-label', label)
     return input
   }
+  function stepper(input, label) {
+    const box = node('div', '', 'settings-stepper')
+    const minus = node('button', '−')
+    const plus = node('button', '+')
+    minus.type = plus.type = 'button'
+    minus.setAttribute('aria-label', `减小${label}`)
+    plus.setAttribute('aria-label', `增大${label}`)
+    const step = direction => {
+      if (direction < 0) input.stepDown(); else input.stepUp()
+      input.dispatchEvent(new Event('change'))
+    }
+    minus.onclick = () => step(-1)
+    plus.onclick = () => step(1)
+    box.append(minus, input, plus)
+    return { box, update: () => { minus.disabled = +input.value <= +input.min; plus.disabled = +input.value >= +input.max } }
+  }
   function number(label, key, min, max, step, initial, unit, original = false) {
     const el = row(label, key)
     const group = node('div', '', 'settings-value')
@@ -86,15 +102,26 @@ export function createSettingsPanel(root, { defaultsMode, fonts, onPatch }) {
       mode.onchange = () => onPatch({ [key]: mode.value === 'original' ? 'original' : initial })
       group.append(mode)
     }
+    const slider = node('input', '', 'settings-range')
+    Object.assign(slider, {type:'range', min:String(min), max:String(max), step:String(step)})
+    slider.setAttribute('aria-label', `${label}滑块`)
+    let pending = null
+    const commit = () => { clearTimeout(pending); pending = null; onPatch({ [key]: Number(input.value) }) }
     input.onchange = () => {
       if (input.value === '' || !input.checkValidity()) { render(state); return }
-      onPatch({ [key]: Number(input.value) })
+      commit()
     }
-    group.append(input, node('span', unit, 'settings-unit')); el.append(group)
+    slider.oninput = () => {
+      input.value = slider.value
+      if (pending === null) pending = setTimeout(commit, 60)
+    }
+    slider.onchange = () => { input.value = slider.value; commit() }
+    group.append(slider, input, node('span', unit, 'settings-unit')); el.append(group)
     const updateStatus = status(key, el)
     controls.set(key, (value, inherited) => {
       if (mode) mode.value = value === 'original' ? 'original' : 'custom'
-      input.hidden = value === 'original'
+      input.hidden = slider.hidden = value === 'original'
+      slider.value = value === 'original' ? initial : value
       group.lastChild.hidden = value === 'original'
       input.value = value === 'original' ? initial : value
       updateStatus(value, inherited)
@@ -115,13 +142,15 @@ export function createSettingsPanel(root, { defaultsMode, fonts, onPatch }) {
     if (sizeInput.value === '' || !sizeInput.checkValidity()) { render(state); return }
     onPatch({ textSize: { mode: sizeMode.value, value: Number(sizeInput.value) } })
   }
-  sizeGroup.append(sizeMode, sizeInput, sizeUnit); sizeRow.append(sizeGroup)
+  const sizeStepper = stepper(sizeInput, '文字大小')
+  sizeGroup.append(sizeMode, sizeStepper.box, sizeUnit); sizeRow.append(sizeGroup)
   const sizeStatus = status('textSize', sizeRow)
   controls.set('textSize', (value, inherited) => {
     const scale = value.mode === 'scale'
     sizeMode.value = value.mode
     Object.assign(sizeInput, { min: scale ? '50' : '12', max: scale ? '250' : '40', step: scale ? '5' : '1', value: value.value })
     sizeUnit.textContent = scale ? '%' : 'px'
+    sizeStepper.update()
     sizeStatus(value, inherited)
   })
   section('排版')
@@ -132,10 +161,57 @@ export function createSettingsPanel(root, { defaultsMode, fonts, onPatch }) {
   section('页面布局')
   number('页宽', 'contentWidth', 360, 1600, 1, 760, 'px')
   number('上下边距', 'verticalMargin', 12, 140, 1, 26, 'px')
-  select('布局', 'spread', [['auto', '自动双页'], ['none', '单页']])
-  if (defaultsMode) {
-    section('应用外观')
-    select('阅读主题', 'theme', [['light', '纸白'], ['sepia', '暖纸'], ['gray', '柔灰'], ['dark', '夜间']])
+  const layoutRow = row('布局', 'spread')
+  const layout = node('div', '', 'settings-layout')
+  layout.id = 'setting-spread'
+  layout.setAttribute('role', 'group')
+  layout.setAttribute('aria-label', '页面布局')
+  const layouts = [['none', '单页', '<rect x="4" y="2" width="8" height="12" rx="1"/>'],
+    ['double', '双页', '<rect x="1" y="2" width="14" height="12" rx="1"/><path d="M8 2v12"/>'],
+    ['auto', '自动', '<rect x="1" y="3" width="14" height="10" rx="1"/><path d="m6 6-2 2 2 2m4-4 2 2-2 2"/>']]
+  for (const [value, label, path] of layouts) {
+    const button = node('button')
+    button.type = 'button'; button.dataset.value = value; button.title = label
+    button.setAttribute('aria-label', label)
+    button.innerHTML = `<svg viewBox="0 0 16 16" aria-hidden="true">${path}</svg>`
+    button.append(document.createTextNode(label))
+    button.onclick = () => onPatch({ spread: value })
+    layout.append(button)
+  }
+  layoutRow.append(layout)
+  const layoutStatus = status('spread', layoutRow)
+  controls.set('spread', (value, inherited) => {
+    for (const button of layout.children) button.setAttribute('aria-pressed', String(button.dataset.value === value))
+    layoutStatus(value, inherited)
+  })
+  section('阅读主题')
+  group.parentElement.classList.add('settings-theme-block')
+  if (!defaultsMode) group.parentElement.querySelector('h3').append(node('span', '所有窗口', 'settings-theme-scope'))
+  const themeRow = row('阅读主题', 'theme')
+  const themes = node('div', '', 'settings-themes')
+  themes.id = 'setting-theme'
+  themes.setAttribute('role', 'group'); themes.setAttribute('aria-label', '阅读主题（应用于全部阅读窗口）')
+  for (const [value, label] of [['light', '纸白'], ['sepia', '暖纸'], ['gray', '柔灰'], ['dark', '夜间']]) {
+    const button = node('button', '', `settings-theme preview-${value}`)
+    button.type = 'button'; button.dataset.value = value; button.title = `${label} · 应用于全部阅读窗口`
+    button.append(node('span', '永', 'settings-theme-preview'), node('span', label))
+    button.onclick = () => onTheme(value)
+    themes.append(button)
+  }
+  themeRow.append(themes)
+  controls.set('theme', value => {
+    for (const button of themes.children) button.setAttribute('aria-pressed', String(button.dataset.value === value))
+  })
+  let advanced
+  if (!defaultsMode) {
+    advanced = node('details', '', 'settings-advanced')
+    advanced.append(node('summary', '高级排版'))
+    const content = node('div', '', 'settings-group')
+    for (const key of ['letterSpacing', 'pageColors', 'contentWidth', 'verticalMargin']) {
+      content.append(root.querySelector(`[data-key="${key}"]`))
+    }
+    advanced.append(content)
+    root.append(advanced)
   }
   const actions = node('div', '', 'settings-actions')
   const reset = node('button', defaultsMode ? '恢复初始默认值' : '本书全部跟随默认')
@@ -160,8 +236,9 @@ export function createSettingsPanel(root, { defaultsMode, fonts, onPatch }) {
       el.hidden = Boolean(fixed)
     }
     fixedNote.hidden = !next.fixedLayout
-    for (const block of root.querySelectorAll('.settings-block')) block.hidden = Boolean(next.fixedLayout && !defaultsMode)
+    for (const block of root.querySelectorAll('.settings-block')) block.hidden = Boolean(next.fixedLayout && !defaultsMode && !block.classList.contains('settings-theme-block'))
     actions.hidden = Boolean(next.fixedLayout && !defaultsMode)
+    if (advanced) advanced.hidden = Boolean(next.fixedLayout)
   }
   return { render, error: text => { message.textContent = text }, saved: () => { message.textContent = '' } }
 }

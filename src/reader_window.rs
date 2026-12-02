@@ -1,3 +1,4 @@
+use crate::ui;
 use crate::{
     AppState, NextPage, PrevPage, ToggleAppearance, ToggleFullscreen, ToggleNotes, ToggleToc,
     book::decode_base64,
@@ -7,6 +8,9 @@ use crate::{
     store::Store,
     thumbnail, update_history_metadata, update_history_progress,
 };
+use gpui_kit::assets::IconName;
+use gpui_kit::component::h_flex;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -73,6 +77,8 @@ pub struct ReaderWindow {
     focus_handle: FocusHandle,
     theme: String,
     book_id: i64,
+    book_title: String,
+    chrome_visible: bool,
     _server: ReaderServer,
 }
 
@@ -93,6 +99,12 @@ impl ReaderWindow {
         let bg_executor = cx.background_executor().clone();
         let window_handle = window.window_handle();
         let focus_handle = cx.focus_handle();
+        let book_title = store
+            .get_entry(book_id)
+            .ok()
+            .flatten()
+            .map(|entry| entry.title)
+            .unwrap_or_else(|| "阅读默认设置".into());
         window.focus(&focus_handle, cx);
         cx.new(|cx| {
             let weak_self: WeakEntity<Self> = cx.entity().downgrade();
@@ -103,6 +115,7 @@ impl ReaderWindow {
                 let rate_limiter = RefCell::new(IpcRateLimiter::new());
                 let cover_sync_started = AtomicBool::new(false);
                 let builder = wry::WebViewBuilder::new()
+                    .with_initialization_script("window.versoNativeToolbar = true;")
                     .with_url(&url)
                     .with_navigation_handler(move |next| {
                         next.starts_with(&allowed_url)
@@ -145,6 +158,34 @@ impl ReaderWindow {
                         let mut should_refresh_history = false;
                         let mut progress_update: Option<(f64, Option<String>)> = None;
                         let result = match kind {
+                            Some("ui-state") => {
+                                let visible = message
+                                    .get("visible")
+                                    .and_then(Value::as_bool)
+                                    .unwrap_or(true);
+                                let title = message
+                                    .get("title")
+                                    .and_then(Value::as_str)
+                                    .filter(|title| title.len() < 4096)
+                                    .map(str::to_owned);
+                                let weak = weak_self.clone();
+                                let app = async_app.clone();
+                                app.spawn(async move |cx| {
+                                    let _ = cx.update(|cx| {
+                                        if let Some(view) = weak.upgrade() {
+                                            view.update(cx, |this, cx| {
+                                                this.chrome_visible = visible;
+                                                if let Some(title) = title {
+                                                    this.book_title = title;
+                                                }
+                                                cx.notify();
+                                            });
+                                        }
+                                    });
+                                })
+                                .detach();
+                                return;
+                            }
                             Some("open-file") => {
                                 let app = async_app.clone();
                                 app.spawn(async move |cx| {
@@ -228,6 +269,22 @@ impl ReaderWindow {
                                             }
                                         }
                                     });
+                                })
+                                .detach();
+                                result
+                            }
+                            Some("theme") => {
+                                let Some(theme) = message.get("theme") else {
+                                    return;
+                                };
+                                let result = ReadingPreferences::save_patch(
+                                    &ipc_store,
+                                    None,
+                                    &serde_json::json!({"theme":theme}),
+                                );
+                                let app = async_app.clone();
+                                app.spawn(async move |cx| {
+                                    let _ = cx.update(crate::refresh_reading_preferences);
                                 })
                                 .detach();
                                 result
@@ -407,6 +464,8 @@ impl ReaderWindow {
                 focus_handle,
                 theme: initial_theme,
                 book_id,
+                book_title,
+                chrome_visible: true,
                 _server: server,
             }
         })
@@ -455,23 +514,113 @@ impl Render for ReaderWindow {
                 let paths = paths.paths().to_vec();
                 cx.defer(move |cx| open_book_paths(paths, false, cx));
             })
-            .when(!window.is_fullscreen(), |this| {
-                this.child(
-                    div()
-                        .h(px(30.))
-                        .w_full()
-                        .flex_shrink_0()
-                        .bg(bg)
-                        .window_control_area(WindowControlArea::Drag)
-                        .on_mouse_down(MouseButton::Left, |event, window, _| {
-                            if event.click_count == 2 {
-                                window.titlebar_double_click();
-                            } else {
-                                window.start_window_move();
-                            }
-                        }),
-                )
-            })
+            .child(
+                h_flex()
+                    .h(px(ui::TOOLBAR))
+                    .w_full()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap(px(8.))
+                    .px(px(12.))
+                    .bg(rgb(ui::BACKGROUND))
+                    .border_b_1()
+                    .border_color(rgb(ui::BORDER))
+                    .on_mouse_move(cx.listener(|this, _, _, cx| {
+                        if !this.chrome_visible {
+                            this.send("show-chrome", cx);
+                        }
+                    }))
+                    .child(
+                        div()
+                            .w(px(if window.is_fullscreen() { 0. } else { 68. }))
+                            .h_full()
+                            .flex_shrink_0()
+                            .window_control_area(WindowControlArea::Drag),
+                    )
+                    .when(self.book_id > 0 && self.chrome_visible, |bar| {
+                        bar.child(
+                            ui::icon_button(
+                                "history",
+                                IconName::ArrowLeft,
+                                "返回最近阅读（⇧⌘O）",
+                                cx,
+                            )
+                            .on_click(|_, _, cx| cx.defer(open_or_focus_history_window)),
+                        )
+                        .child(
+                            ui::icon_button("toc", IconName::ListTree, "目录（⇧⌘T）", cx)
+                                .on_click(cx.listener(|this, _, _, cx| this.send("toc", cx))),
+                        )
+                    })
+                    .child(
+                        div()
+                            .id("reader-window-title")
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .window_control_area(WindowControlArea::Drag)
+                            .on_mouse_down(MouseButton::Left, |event, window, _| {
+                                if event.click_count == 2 {
+                                    window.titlebar_double_click();
+                                } else {
+                                    window.start_window_move();
+                                }
+                            })
+                            .when(self.chrome_visible || self.book_id == 0, |view| {
+                                let title = self.book_title.clone();
+                                view.child(
+                                    div()
+                                        .id("native-book-title")
+                                        .truncate()
+                                        .text_size(px(13.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(ui::TEXT))
+                                        .tooltip(move |window, cx| {
+                                            Tooltip::new(title.clone()).build(window, cx)
+                                        })
+                                        .child(self.book_title.clone()),
+                                )
+                            }),
+                    )
+                    .when(self.book_id > 0 && self.chrome_visible, |bar| {
+                        bar.child(
+                            ui::icon_button(
+                                "open-book",
+                                IconName::FolderOpen,
+                                "打开电子书（⌘O）",
+                                cx,
+                            )
+                            .on_click(|_, _, cx| prompt_open_books(cx)),
+                        )
+                        .child(
+                            ui::icon_button(
+                                "notes",
+                                IconName::NotebookPen,
+                                "高亮与笔记（⇧⌘N）",
+                                cx,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| this.send("notes", cx))),
+                        )
+                        .child(
+                            ui::icon_button("appearance", IconName::Type, "阅读外观（⇧⌘A）", cx)
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.send("appearance", cx)),
+                                ),
+                        )
+                        .child(
+                            ui::icon_button(
+                                "immersive",
+                                IconName::Minimize2,
+                                "沉浸阅读（Esc）",
+                                cx,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| this.send("hide-chrome", cx))),
+                        )
+                    }),
+            )
             .child(div().flex_1().w_full().child(self.webview.clone()))
     }
 }

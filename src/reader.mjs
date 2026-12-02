@@ -26,7 +26,8 @@ const navBack = document.getElementById('nav-back')
 const navForward = document.getElementById('nav-forward')
 
 const colors = ['#FFE066', '#86EFAC', '#93C5FD', '#F9A8D4', '#FCA5A5']
-const GAP_PERCENT = 3
+const cssToken = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim()
+document.body.classList.toggle('native-toolbar', Boolean(window.versoNativeToolbar))
 const defaultSettings = factorySettings
 let readingDefaults = { ...factorySettings }
 let bookOverrides = {}
@@ -35,7 +36,7 @@ let settingsPanel
 let lastPreferencesAcknowledgement = 0
 
 const themePalette = {
-  light: { bg: '#ffffff', ink: '#1d1d1f', link: '#0066cc' },
+  light: { bg: cssToken('--ui-bg') || '#ffffff', ink: cssToken('--ui-reader-ink') || '#262626', link: cssToken('--ui-action') || '#262626' },
   sepia: { bg: '#f8f1e3', ink: '#3b2f23', link: '#9a5216' },
   gray:  { bg: '#49494c', ink: '#ededf0', link: '#8ec8ff' },
   dark:  { bg: '#161618', ink: '#e5e5ea', link: '#5ac8fa' },
@@ -69,6 +70,8 @@ let annotationSectionByCfi = new Map()
 let unindexedAnnotations = new Map()
 let settings = { ...defaultSettings }
 let chromeVisible = false
+let immersiveMode = false
+let chromeHideTimer = null
 let lastAnnotationClickAt = 0
 
 const RELOCATE_DEBOUNCE_MS = 350
@@ -158,14 +161,28 @@ document.querySelector('.topbar').addEventListener('dblclick', event => {
 })
 
 function setChromeVisible(visible) {
+  if (chromeVisible === visible) return
   chromeVisible = visible
+  if (!visible) immersiveMode = true
+  report('ui-state', { visible, title: bookTitleEl.textContent })
   document.body.classList.toggle('chrome-visible', visible)
   if (!visible) closeAppearance()
 }
 
 function toggleChrome() {
+  immersiveMode = chromeVisible
   setChromeVisible(!chromeVisible)
 }
+function revealChromeAtEdge(event, doc = document) {
+  if (!immersiveMode || preferencesMode || scrubbing) return
+  const offset = doc === document ? 0 : doc.defaultView.frameElement?.getBoundingClientRect().top || 0
+  const y = event.clientY + offset
+  clearTimeout(chromeHideTimer)
+  if (y < 24 || y > window.innerHeight - 48) setChromeVisible(true)
+  else if (!panelKind && !appearancePopover.classList.contains('open') && !selectionTools.classList.contains('open'))
+    chromeHideTimer = setTimeout(() => setChromeVisible(false), 700)
+}
+document.addEventListener('mousemove', event => revealChromeAtEdge(event))
 
 function updateHistoryButtons() {
   navBack.disabled = !view?.history?.canGoBack
@@ -184,6 +201,7 @@ function hideSelectionTools() {
 function closeAppearance() {
   if (preferencesMode) return
   appearancePopover.classList.remove('open')
+  btnAppearance.setAttribute('aria-expanded', 'false')
   btnAppearance.classList.remove('active')
 }
 
@@ -195,6 +213,7 @@ function toggleAppearance() {
     closePanel()
     hideSelectionTools()
     appearancePopover.classList.add('open')
+    btnAppearance.setAttribute('aria-expanded', 'true')
     btnAppearance.classList.add('active')
     syncAppearanceUI()
   } else {
@@ -204,10 +223,14 @@ function toggleAppearance() {
 
 function closePanel() {
   panel.classList.remove('open')
+  document.body.classList.remove('sidebar-open')
+  if (view?.renderer && !view.isFixedLayout) applySettings({})
   scrim.classList.remove('open')
   btnToc.classList.remove('active')
   btnNotes.classList.remove('active')
   panelKind = null
+  btnToc.setAttribute('aria-expanded', 'false')
+  btnNotes.setAttribute('aria-expanded', 'false')
 }
 
 function showPanel(kind) {
@@ -217,8 +240,13 @@ function showPanel(kind) {
   }
   closeAppearance()
   hideSelectionTools()
+  setChromeVisible(true)
   panelKind = kind
+  btnToc.setAttribute('aria-expanded', String(kind === 'toc'))
+  btnNotes.setAttribute('aria-expanded', String(kind === 'notes'))
   panel.classList.add('open')
+  document.body.classList.add('sidebar-open')
+  if (view?.renderer && !view.isFixedLayout) applySettings({})
   scrim.classList.add('open')
   btnToc.classList.toggle('active', kind === 'toc')
   btnNotes.classList.toggle('active', kind === 'notes')
@@ -264,6 +292,7 @@ function buildTocCache() {
       for (const item of items || []) {
         const button = document.createElement('button')
         button.className = 'toc-item'
+        button.title = item.label || ''
         if (depth === 1) button.classList.add('nested')
         else if (depth >= 2) button.classList.add('deep')
         button.textContent = item.label?.trim() || item.href || '未命名章节'
@@ -292,7 +321,9 @@ function updateTocActive() {
     : (currentSection?.current === 0 ? tocCache.coverBtn : null)
   if (tocCache.activeBtn === nextActive) return
   tocCache.activeBtn?.classList.remove('active')
+  tocCache.activeBtn?.removeAttribute('aria-current')
   nextActive?.classList.add('active')
+  nextActive?.setAttribute('aria-current', 'location')
   tocCache.activeBtn = nextActive
 }
 
@@ -303,6 +334,7 @@ function createNoteCard(annotation) {
 
   const jump = document.createElement('button')
   jump.className = 'note-jump'
+  jump.title = annotation.text || '高亮文字'
   jump.textContent = annotation.text || annotation.cfi
   jump.onclick = () => {
     view?.goTo(annotation.cfi)
@@ -522,8 +554,12 @@ async function highlightSelection(color = '#FFE066') {
 
 function getActiveColumns() {
   if (settings.spread === 'none') return 1
-  return window.innerWidth < window.innerHeight ? 1 : 2
+  const width = reader.clientWidth || window.innerWidth
+  if (settings.spread === 'double') return width >= 800 ? 2 : 1
+  const size = settings.textSize?.mode === 'absolute' ? settings.textSize.value : 20 * (settings.textSize?.value || 100) / 100
+  return width >= 2 * (28 * size) + 160 ? 2 : 1
 }
+function getPageGap() { return (reader.clientWidth || window.innerWidth) < 800 ? 32 : 80 }
 
 function getMinContentWidth() {
   return getActiveColumns() === 2 ? 360 : 440
@@ -532,7 +568,7 @@ function getMinContentWidth() {
 function getMaxContentWidth() {
   const cols = getActiveColumns()
   const viewport = reader.clientWidth || window.innerWidth
-  const gapPx = viewport * (GAP_PERCENT / 100)
+  const gapPx = getPageGap()
   const maxFitting = Math.floor((viewport - gapPx) / cols)
   return Math.max(getMinContentWidth(), Math.min(1600, maxFitting))
 }
@@ -561,6 +597,12 @@ function mountSettings(session) {
   bookOverrides = { ...session?.preferencesState?.overrides }
   settingsPanel = createSettingsPanel(appearancePopover, {
     defaultsMode: preferencesMode, fonts: session?.fontFamilies || [], onPatch: updateSetting,
+    onTheme: theme => {
+      readingDefaults = { ...readingDefaults, theme }
+      applySettings(resolveSettings(readingDefaults, bookOverrides))
+      if (preferencesMode) report('settings', { patch: { theme } })
+      else report('theme', { theme })
+    },
   })
   applySettings(resolveSettings(readingDefaults, bookOverrides))
   syncAppearanceUI()
@@ -587,13 +629,7 @@ window.addEventListener('resize', () => {
     if (appearancePopover.classList.contains('open')) {
       syncAppearanceUI()
     }
-    if (view?.renderer && !view.isFixedLayout) {
-      const nextMargin = `${getEffectiveVerticalMargin()}px`
-      if (nextMargin !== appliedRendererState.margin) {
-        appliedRendererState.margin = nextMargin
-        view.renderer.setAttribute?.('margin', nextMargin)
-      }
-    }
+    if (view?.renderer && !view.isFixedLayout) applySettings({})
   })
 })
 
@@ -607,17 +643,20 @@ function applySettings(next) {
     for (const { doc } of view.renderer.getContents?.() || []) applyTypography(doc, settings, palette)
     // Paginator expands and restores its reading anchor after document styles change.
     view.renderer.setStyles?.('')
-    const nextWidth = `${Math.round(settings.contentWidth)}px`
+    const columns = getActiveColumns()
+    const viewport = reader.clientWidth || window.innerWidth
+    const width = settings.spread === 'double' && columns === 2 ? Math.min(settings.contentWidth, (viewport - getPageGap()) / 2) : settings.contentWidth
+    const nextWidth = `${Math.round(width)}px`
     if (nextWidth !== appliedRendererState.maxInlineSize) {
       appliedRendererState.maxInlineSize = nextWidth
       view.renderer.setAttribute?.('max-inline-size', nextWidth)
     }
-    const nextCols = settings.spread === 'none' ? '1' : '2'
+    const nextCols = String(columns)
     if (nextCols !== appliedRendererState.maxColumnCount) {
       appliedRendererState.maxColumnCount = nextCols
       view.renderer.setAttribute?.('max-column-count', nextCols)
     }
-    const nextGap = `${GAP_PERCENT}%`
+    const nextGap = `${100 * getPageGap() / (viewport + getPageGap())}%`
     if (nextGap !== appliedRendererState.gap) {
       appliedRendererState.gap = nextGap
       view.renderer.setAttribute?.('gap', nextGap)
@@ -650,7 +689,7 @@ function updateSetting(patch) {
 function isEditableTarget(target) {
   if (!target || !target.tagName) return false
   const tag = target.tagName.toLowerCase()
-  return tag === 'input' || tag === 'textarea' || tag === 'select' || target.isContentEditable
+  return tag === 'input' || tag === 'textarea' || tag === 'select' || tag === 'summary' || target.isContentEditable
 }
 
 function handleKeydown(event) {
@@ -667,7 +706,7 @@ function handleKeydown(event) {
     return
   }
   if (event.metaKey || event.ctrlKey || event.altKey) return
-  if (isEditableTarget(event.target)) return
+  if (isEditableTarget(event.target) || event.target.closest?.('button, [role=slider]')) return
 
   if (event.key === 'ArrowLeft' || event.key === 'PageUp' || event.key === 'ArrowUp') {
     event.preventDefault()
@@ -688,6 +727,13 @@ window.addEventListener('keydown', handleKeydown, true)
 
 // Scrubber interaction
 let scrubbing = false
+scrubber.addEventListener('keydown', event => {
+  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
+  event.preventDefault(); event.stopPropagation()
+  const current = Number(scrubber.getAttribute('aria-valuenow')) / 100
+  const fraction = event.key === 'Home' ? 0 : event.key === 'End' ? 1 : Math.max(0, Math.min(1, current + (event.key === 'ArrowRight' ? .01 : -.01)))
+  view?.goToFraction(fraction)
+})
 function scrubToClientX(clientX, commit) {
   const rect = scrubber.getBoundingClientRect()
   const frac = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)))
@@ -753,11 +799,20 @@ document.addEventListener('mousedown', event => {
     && !btnAppearance.contains(event.target)) {
     closeAppearance()
   }
+  if (panelKind && !panel.contains(event.target) && !event.target.closest('#btn-toc, #btn-notes')) closePanel()
 })
+
+function settleSelfTestLayout() {
+  // WebKit can suspend animation frames when another native window covers this one.
+  return new Promise(resolve => {
+    const fallback = setTimeout(resolve, 150)
+    requestAnimationFrame(() => requestAnimationFrame(() => { clearTimeout(fallback); resolve() }))
+  })
+}
 
 async function runTypographySelfTest(doc) {
   const previous = { ...settings }
-  const settle = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+  const settle = settleSelfTestLayout
   const elements = [...doc.querySelectorAll('p, h1, h2, h3, span, b, cite')]
     .filter(el => [...el.childNodes].some(node => node.nodeType === 3 && node.textContent.trim())
       && !el.closest('svg, math, pre, code')).slice(0, 80)
@@ -815,6 +870,19 @@ async function runSelfTest() {
     const content = view.renderer.getContents().find(item => item.doc?.querySelector('p'))
     if (!content) throw new Error('章节内容未载入')
     await runTypographySelfTest(content.doc)
+    await settleSelfTestLayout()
+    const canvasBefore = JSON.stringify(reader.getBoundingClientRect().toJSON())
+    const cfiBefore = view.lastLocation?.cfi
+    setChromeVisible(false)
+    await settleSelfTestLayout()
+    setChromeVisible(true)
+    await settleSelfTestLayout()
+    if (JSON.stringify(reader.getBoundingClientRect().toJSON()) !== canvasBefore || view.lastLocation?.cfi !== cfiBefore)
+      throw new Error('沉浸模式改变了阅读区域或位置')
+    toggleAppearance()
+    if (appearancePopover.getBoundingClientRect().width > 360.5) throw new Error('外观浮层宽度不正确')
+    closeAppearance()
+    report('self-test-chrome', { stableCanvas: true, stableCfi: true, nativeToolbar: Boolean(window.versoNativeToolbar) })
     const paragraph = content.doc.querySelector('p')
     const textNode = content.doc.createTreeWalker(paragraph, NodeFilter.SHOW_TEXT).nextNode()
     if (!textNode || !textNode.textContent) throw new Error('无法选取章节文字')
@@ -961,7 +1029,8 @@ async function open(file, session = null) {
   const displayTitle = session?.title || file.name
   bookTitleEl.textContent = displayTitle
   document.title = displayTitle
-  setChromeVisible(false)
+  bookTitleEl.title = displayTitle
+  setChromeVisible(true)
   closePanel()
   closeAppearance()
   hideSelectionTools()
@@ -997,6 +1066,12 @@ async function open(file, session = null) {
       quietChapter.textContent = chapter || displayTitle
       quietProgress.textContent = pageLabel
       barProgress.textContent = pageLabel
+      document.getElementById('bar-percent').textContent = `${pct}%`
+      const chapterLabel = document.getElementById('bar-chapter')
+      chapterLabel.textContent = chapter || ''
+      chapterLabel.title = chapter || ''
+      scrubber.setAttribute('aria-valuenow', String(pct))
+      scrubber.setAttribute('aria-valuetext', `${pageLabel}，${pct}%，${chapter || ''}`)
       if (!scrubbing) {
         scrubberFill.style.width = `${(fraction || 0) * 100}%`
         scrubberThumb.style.left = `${(fraction || 0) * 100}%`
@@ -1080,10 +1155,12 @@ async function open(file, session = null) {
             return
           }
           if (wasSelectionOpen) return
+          if (panelKind) { closePanel(); return }
           toggleChrome()
         }, 0)
       })
       doc.addEventListener('keydown', handleKeydown, true)
+      doc.addEventListener('mousemove', event => revealChromeAtEdge(event, doc))
     })
     const location = session?.location
     try {
@@ -1113,6 +1190,8 @@ async function open(file, session = null) {
 }
 
 window.readerFromRust = command => {
+  if (command === 'show-chrome') { setChromeVisible(true); return }
+  if (command === 'hide-chrome') { setChromeVisible(false); return }
   if (command === 'next') { hideSelectionTools(); view?.goRight() }
   if (command === 'previous') { hideSelectionTools(); view?.goLeft() }
   if (command === 'highlight') highlightSelection()

@@ -14,6 +14,8 @@
 - `src/reader-settings.mjs`：独立阅读默认窗口与本书阅读面板共用的设置控件。
 - `src/reader-typography.mjs`：原书样式快照、相对字号缩放与独立排版覆盖。
 - `src/reader.html`：目录、翻页、选字、高亮与阅读设置的网页端交互。
+- `src/ui.rs`：原生与 WebView 共用设计令牌，以及原生按钮组件；通过 `/ui-tokens.css` 输出网页变量。
+- `src/reader.css`：阅读器网页界面与设置共用样式；书籍正文的排版处理仍在 `reader-typography.mjs`。
 - `src/book.rs`：多格式识别（EPUB / MOBI / AZW3 / CBZ / FB2 / FBZ）与元数据/封面解析调度。
 - `src/epub.rs`：EPUB OPF 标题、作者与封面解析，实际排版由 `foliate-js` 负责。
 - `src/store.rs`：精简 SQLite 历史库（`history.db`），按内容 SHA-256 与规范路径双匹配；移出历史仅隐藏并清封面缓存，绝不删除磁盘原文件。

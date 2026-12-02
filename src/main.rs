@@ -6,6 +6,7 @@ mod server;
 mod settings;
 mod store;
 mod thumbnail;
+mod ui;
 
 use anyhow::Context as _;
 use book::{BookFormat, is_supported_book_path, parse_book_file};
@@ -259,7 +260,7 @@ fn open_or_focus_history_window(cx: &mut App) {
     let store = cx.global::<AppState>().store.clone();
     let error = cx.global_mut::<AppState>().last_error.take();
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::centered(size(px(760.), px(560.)), cx)),
+        window_bounds: Some(WindowBounds::centered(size(px(900.), px(680.)), cx)),
         titlebar: Some(TitlebarOptions {
             title: Some("Verso".into()),
             appears_transparent: true,
@@ -267,7 +268,11 @@ fn open_or_focus_history_window(cx: &mut App) {
         }),
         ..Default::default()
     };
-    match gpui_kit::open_window(options, cx, move |_, cx| HistoryView::new(store, error, cx)) {
+    match gpui_kit::open_window(options, cx, move |window, cx| {
+        let view = HistoryView::new(store, error, cx);
+        window.focus(&view.focus_handle(cx), cx);
+        view
+    }) {
         Ok((handle, entity)) => {
             cx.global_mut::<AppState>().history_window = Some((handle, entity.downgrade()));
         }
@@ -555,6 +560,7 @@ fn main() {
 
     app.run(move |cx| {
         gpui_kit::init(cx);
+        ui::init(cx);
         cx.set_global(AppState {
             store,
             history_window: None,

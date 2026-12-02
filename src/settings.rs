@@ -37,7 +37,7 @@ impl ReadingPreferences {
             "pageColors" => matches!(value.as_str(), Some("original" | "theme")),
             "contentWidth" => number(360.0, 1600.0),
             "verticalMargin" => number(12.0, 140.0),
-            "spread" => matches!(value.as_str(), Some("auto" | "none")),
+            "spread" => matches!(value.as_str(), Some("auto" | "none" | "double")),
             "theme" => defaults && value.as_str().is_some_and(is_valid_theme),
             _ => false,
         }

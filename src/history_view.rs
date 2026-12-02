@@ -1,3 +1,4 @@
+use crate::ui;
 use crate::{
     AppState, activate_open_book_by_id,
     book::{is_supported_book_path, parse_book_file},
@@ -5,7 +6,9 @@ use crate::{
     store::{HistoryEntry, Store, hash_file},
 };
 use anyhow::Context as _;
-use gpui_kit::component::scroll::Scrollbar;
+use gpui_kit::assets::IconName;
+use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -190,6 +193,8 @@ pub struct HistoryView {
     active_probes: HashMap<u64, (Arc<AtomicBool>, Vec<ProbeKey>)>,
     probe_generation: u64,
     error: Option<String>,
+    focus_handle: FocusHandle,
+    selected_row: Option<usize>,
 }
 
 impl Drop for HistoryView {
@@ -220,6 +225,8 @@ impl HistoryView {
                 active_probes: HashMap::new(),
                 probe_generation: 0,
                 error: initial_error.or(load_error),
+                focus_handle: cx.focus_handle(),
+                selected_row: None,
             };
             this.spawn_existence_probe(false, None, cx);
             this
@@ -396,22 +403,24 @@ impl HistoryView {
         if force_probe {
             self.probe_cache.invalidate(&key, now);
         }
-        let prev = self.rows.iter().position(|r| r.entry.id == entry.id).map(|idx| {
-            let old = self.rows.remove(idx);
-            let old_key = (old.entry.file_path, old.entry.cover_path);
-            if old_key != key {
-                self.probe_cache.invalidate(&old_key, now);
-                None
-            } else {
-                Some((old.file_exists, old.cover_exists))
-            }
-        });
+        let prev = self
+            .rows
+            .iter()
+            .position(|r| r.entry.id == entry.id)
+            .map(|idx| {
+                let old = self.rows.remove(idx);
+                let old_key = (old.entry.file_path, old.entry.cover_path);
+                if old_key != key {
+                    self.probe_cache.invalidate(&old_key, now);
+                    None
+                } else {
+                    Some((old.file_exists, old.cover_exists))
+                }
+            });
         let cached = if force_probe {
             None
         } else {
-            self.probe_cache
-                .get_any(&key)
-                .or_else(|| prev.flatten())
+            self.probe_cache.get_any(&key).or_else(|| prev.flatten())
         };
         self.rows.insert(0, HistoryRow::from_entry(entry, cached));
         self.spawn_existence_probe(false, force_probe.then_some(&key), cx);
@@ -551,270 +560,199 @@ impl HistoryView {
         let entry = &row.entry;
         let id = entry.id;
         let exists = row.file_exists;
-        let cover_path = row
-            .cover_exists
-            .then(|| entry.cover_path.clone())
-            .flatten();
         let open_target = entry.clone();
-        let reveal_path = entry.file_path.clone();
-        let frac = entry.fraction.clamp(0.0, 1.0);
-        let percent = (frac * 100.0).round() as u32;
-        let fill_px = (frac * 56.0)
-            .round()
-            .max(if frac > 0.0 { 3.0 } else { 0.0 }) as f32;
-        let chapter_label = entry
-            .chapter_title
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned);
-        let location_text = row.display_path.clone();
-        let time_text = row.short_time.clone();
-
-        div()
-            .pb_2()
-            .w_full()
-            .child(
-                h_flex()
-                    .id(("history", id as usize))
-                    .px_3()
-                    .py(px(10.))
-                    .gap_3()
-                    .rounded_xl()
-                    .bg(rgb(0xffffff))
-                    .border_1()
-                    .border_color(rgb(0xebe8e2))
-                    .hover(|s| s.bg(rgb(0xfdfcfa)).border_color(rgb(0xd6d1c7)))
-                    .cursor_pointer()
-                    .items_center()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if activate_open_book_by_id(id, cx) {
-                            this.error = None;
-                            cx.notify();
-                        } else if exists {
-                            this.open_entry(open_target.clone(), cx);
-                        } else {
-                            this.relocate_entry(id, cx);
+        let path = entry.file_path.clone();
+        let location = row.display_path.clone();
+        let title = entry.title.clone();
+        let fraction = entry.fraction.clamp(0., 1.);
+        let percent = (fraction * 100.).round() as u32;
+        let weak = cx.entity().downgrade();
+        let menu = ui::icon_button(
+            ("more", id as usize),
+            IconName::Ellipsis,
+            &format!("更多操作\n{location}"),
+            cx,
+        )
+        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+            let reveal = path.clone();
+            let copy = path.display().to_string();
+            let relocate = weak.clone();
+            let remove = weak.clone();
+            menu.when(exists, |menu| {
+                menu.item(
+                    PopupMenuItem::new("在 Finder 中显示")
+                        .on_click(move |_, _, cx| cx.reveal_path(&reveal)),
+                )
+            })
+            .when(!exists, |menu| {
+                menu.item(
+                    PopupMenuItem::new("重新定位文件…").on_click(move |_, _, cx| {
+                        if let Some(view) = relocate.upgrade() {
+                            view.update(cx, |view, cx| view.relocate_entry(id, cx));
                         }
-                    }))
-                    .child(if let Some(path) = cover_path {
-                        div()
-                            .w(px(46.))
-                            .h(px(64.))
-                            .flex_shrink_0()
-                            .rounded_md()
-                            .border_1()
-                            .border_color(rgb(0xe8e4dc))
-                            .overflow_hidden()
-                            .child(img(path).size_full().object_fit(ObjectFit::Cover))
-                            .into_any_element()
-                    } else {
-                        div()
-                            .w(px(46.))
-                            .h(px(64.))
-                            .flex_shrink_0()
-                            .rounded_md()
-                            .bg(rgb(0xf2e6d8))
-                            .text_base()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(0x9a6b3f))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(
-                                entry
-                                    .title
-                                    .chars()
-                                    .next()
-                                    .unwrap_or('书')
-                                    .to_string(),
-                            )
-                            .into_any_element()
+                    }),
+                )
+            })
+            .item(
+                PopupMenuItem::new("复制文件路径").on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
+                }),
+            )
+            .separator()
+            .item(
+                PopupMenuItem::new("移出最近阅读").on_click(move |_, _, cx| {
+                    if let Some(view) = remove.upgrade() {
+                        view.update(cx, |view, cx| view.remove_entry(id, cx));
+                    }
+                }),
+            )
+        });
+        let selected = self
+            .selected_row
+            .and_then(|index| self.rows.get(index))
+            .is_some_and(|row| row.entry.id == id);
+        h_flex()
+            .id(("history", id as usize))
+            .h(px(112.))
+            .w_full()
+            .px(px(16.))
+            .gap(px(16.))
+            .border_b_1()
+            .border_color(rgb(ui::BORDER))
+            .items_center()
+            .cursor_pointer()
+            .when(selected, |row| row.bg(rgb(ui::SELECTED)))
+            .hover(|row| row.bg(rgb(ui::HOVER)))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if activate_open_book_by_id(id, cx) {
+                    this.error = None;
+                    cx.notify();
+                } else if exists {
+                    this.open_entry(open_target.clone(), cx);
+                } else {
+                    this.relocate_entry(id, cx);
+                }
+            }))
+            .child(if row.cover_exists {
+                div()
+                    .w(px(52.))
+                    .h(px(80.))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when_some(entry.cover_path.clone(), |view, path| {
+                        view.child(img(path).size_full().object_fit(ObjectFit::Contain))
                     })
+                    .into_any_element()
+            } else {
+                div()
+                    .w(px(52.))
+                    .h(px(72.))
+                    .flex_shrink_0()
+                    .rounded(px(4.))
+                    .bg(rgb(ui::SECONDARY))
+                    .border_1()
+                    .border_color(rgb(ui::BORDER))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(18.))
+                    .text_color(rgb(ui::FAINT))
+                    .child(entry.title.chars().next().unwrap_or('书').to_string())
+                    .into_any_element()
+            })
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(6.))
                     .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(4.))
-                            .child(
-                                h_flex()
-                                    .gap_2()
-                                    .items_baseline()
-                                    .min_w_0()
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_sm()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(rgb(0x1d1d1f))
-                                            .child(entry.title.clone()),
-                                    )
-                                    .when(!entry.author.is_empty(), |row| {
-                                        row.child(
-                                            div()
-                                                .flex_shrink_0()
-                                                .max_w(px(140.))
-                                                .truncate()
-                                                .text_xs()
-                                                .text_color(rgb(0x86868b))
-                                                .child(entry.author.clone()),
-                                        )
-                                    }),
-                            )
-                            .child(
-                                h_flex()
-                                    .gap_2()
-                                    .items_center()
-                                    .min_w_0()
-                                    .child(
-                                        div()
-                                            .w(px(56.))
-                                            .h(px(4.))
-                                            .flex_shrink_0()
-                                            .rounded_full()
-                                            .bg(rgb(0xebe8e2))
-                                            .overflow_hidden()
-                                            .child(
-                                                div()
-                                                    .h_full()
-                                                    .w(px(fill_px))
-                                                    .rounded_full()
-                                                    .bg(rgb(0xd96b27)),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .text_xs()
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(rgb(0x6e6e73))
-                                            .child(format!("{percent}%")),
-                                    )
-                                    .when_some(chapter_label, |row, chapter| {
-                                        row.child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .truncate()
-                                                .text_xs()
-                                                .text_color(rgb(0x86868b))
-                                                .child(format!("· {chapter}")),
-                                        )
-                                    }),
-                            )
-                            .child(
-                                h_flex()
-                                    .gap_2()
-                                    .items_center()
-                                    .min_w_0()
-                                    .child(if exists {
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .text_ellipsis_middle()
-                                            .text_xs()
-                                            .text_color(rgb(0x98989d))
-                                            .child(location_text)
-                                            .into_any_element()
-                                    } else {
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_xs()
-                                            .text_color(rgb(0xb45309))
-                                            .child(format!("文件已移动 · {location_text}"))
-                                            .into_any_element()
-                                    })
-                                    .child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .text_xs()
-                                            .text_color(rgb(0xa1a1a6))
-                                            .child(time_text),
-                                    ),
-                            ),
+                        div()
+                            .id(("title", id as usize))
+                            .truncate()
+                            .text_size(px(14.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(title.clone()).build(window, cx)
+                            })
+                            .child(entry.title.clone()),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(ui::SMALL))
+                            .text_color(rgb(ui::MUTED))
+                            .child(if entry.author.is_empty() {
+                                "作者未知".to_owned()
+                            } else {
+                                entry.author.clone()
+                            }),
                     )
                     .child(
                         h_flex()
-                            .gap_1()
-                            .flex_shrink_0()
+                            .gap(px(8.))
                             .items_center()
-                            .when(exists, |actions| {
-                                actions.child(
-                                    div()
-                                        .id(("reveal", id as usize))
-                                        .px_2()
-                                        .py(px(4.))
-                                        .rounded_md()
-                                        .text_xs()
-                                        .text_color(rgb(0x86868b))
-                                        .hover(|s| {
-                                            s.bg(rgb(0xf0eee9)).text_color(rgb(0x1d1d1f))
-                                        })
-                                        .cursor_pointer()
-                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                            cx.stop_propagation()
-                                        })
-                                        .on_click(move |_, _, cx| {
-                                            cx.stop_propagation();
-                                            cx.reveal_path(&reveal_path);
-                                        })
-                                        .child("Finder"),
-                                )
-                            })
-                            .when(!exists, |actions| {
-                                actions.child(
-                                    div()
-                                        .id(("relocate", id as usize))
-                                        .px_2()
-                                        .py(px(4.))
-                                        .rounded_md()
-                                        .bg(rgb(0xfef3c7))
-                                        .hover(|s| s.bg(rgb(0xfde68a)))
-                                        .text_xs()
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(rgb(0xb45309))
-                                        .cursor_pointer()
-                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                            cx.stop_propagation()
-                                        })
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            cx.stop_propagation();
-                                            this.relocate_entry(id, cx);
-                                        }))
-                                        .child("重新定位"),
-                                )
-                            })
+                            .min_w_0()
                             .child(
                                 div()
-                                    .id(("remove", id as usize))
-                                    .w(px(26.))
-                                    .h(px(26.))
-                                    .rounded_md()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_sm()
-                                    .text_color(rgb(0xa1a1a6))
-                                    .hover(|s| {
-                                        s.bg(rgb(0xfee2e2)).text_color(rgb(0xdc2626))
-                                    })
-                                    .cursor_pointer()
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation()
-                                    })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        this.remove_entry(id, cx);
-                                    }))
-                                    .child("×"),
+                                    .w(px(64.))
+                                    .h(px(3.))
+                                    .flex_shrink_0()
+                                    .rounded_full()
+                                    .bg(rgb(ui::SELECTED))
+                                    .overflow_hidden()
+                                    .child(
+                                        div()
+                                            .h_full()
+                                            .w(px((fraction * 64.) as f32))
+                                            .bg(rgb(ui::MUTED)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(ui::SMALL))
+                                    .text_color(rgb(ui::MUTED))
+                                    .child(format!("{percent}%")),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(ui::SMALL))
+                                    .text_color(rgb(ui::FAINT))
+                                    .child(if exists {
+                                        entry
+                                            .chapter_title
+                                            .clone()
+                                            .unwrap_or_else(|| "尚未开始阅读".into())
+                                    } else {
+                                        "文件已移动 · 点击重新定位".into()
+                                    }),
                             ),
                     ),
             )
+            .child(
+                v_flex()
+                    .items_end()
+                    .gap(px(8.))
+                    .flex_shrink_0()
+                    .child(
+                        div()
+                            .text_size(px(ui::SMALL))
+                            .text_color(rgb(ui::FAINT))
+                            .child(row.short_time.clone()),
+                    )
+                    .child(menu),
+            )
             .into_any_element()
+    }
+}
+
+impl Focusable for HistoryView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
     }
 }
 
@@ -823,16 +761,53 @@ impl Render for HistoryView {
         let count = self.rows.len();
         v_flex()
             .size_full()
-            .bg(rgb(0xf7f6f3))
-            .text_color(rgb(0x1d1d1f))
+            .bg(rgb(ui::BACKGROUND))
+            .text_color(rgb(ui::TEXT))
+            .text_size(px(ui::BODY))
+            .track_focus(&self.focus_handle)
+            .key_context("HistoryView")
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if !this.focus_handle.is_focused(window) || this.rows.is_empty() {
+                    return;
+                }
+                match event.keystroke.key.as_str() {
+                    "down" | "up" => {
+                        let next = match (this.selected_row, event.keystroke.key.as_str()) {
+                            (Some(index), "down") => (index + 1).min(this.rows.len() - 1),
+                            (Some(index), _) => index.saturating_sub(1),
+                            (None, _) => 0,
+                        };
+                        this.selected_row = Some(next);
+                        this.scroll_handle
+                            .scroll_to_item(next, ScrollStrategy::Nearest);
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                    "enter" => {
+                        if let Some(row) = this
+                            .selected_row
+                            .and_then(|index| this.rows.get(index))
+                            .cloned()
+                        {
+                            if row.file_exists {
+                                this.open_entry(row.entry, cx);
+                            } else {
+                                this.relocate_entry(row.entry.id, cx);
+                            }
+                            cx.stop_propagation();
+                        }
+                    }
+                    _ => {}
+                }
+            }))
             .on_drop(|paths: &ExternalPaths, _, cx| {
                 let paths = paths.paths().to_vec();
                 cx.defer(move |cx| open_book_paths(paths, false, cx));
             })
-            .when(!window.is_fullscreen(), |this| {
-                this.child(
+            .when(!window.is_fullscreen(), |view| {
+                view.child(
                     div()
-                        .h(px(34.))
+                        .h(px(36.))
                         .w_full()
                         .flex_shrink_0()
                         .window_control_area(WindowControlArea::Drag)
@@ -848,85 +823,71 @@ impl Render for HistoryView {
             .child(
                 v_flex()
                     .flex_1()
+                    .min_h_0()
                     .w_full()
-                    .max_w(px(740.))
+                    .max_w(px(1120.))
                     .mx_auto()
-                    .px_6()
-                    .pb_5()
-                    .gap_4()
-                    .overflow_hidden()
+                    .px(px(32.))
+                    .pb(px(16.))
+                    .gap(px(16.))
                     .child(
                         h_flex()
-                            .justify_between()
+                            .h(px(64.))
                             .items_center()
-                            .gap_3()
+                            .justify_between()
+                            .gap(px(16.))
                             .child(
                                 h_flex()
-                                    .items_center()
-                                    .gap_2()
+                                    .gap(px(12.))
+                                    .items_baseline()
                                     .child(
                                         div()
-                                            .text_xl()
+                                            .text_size(px(ui::TITLE))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .child("最近阅读"),
                                     )
-                                    .when(count > 0, |row| {
-                                        row.child(
-                                            div()
-                                                .px_2()
-                                                .py(px(2.))
-                                                .rounded_full()
-                                                .bg(rgb(0xeae7e1))
-                                                .text_xs()
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(rgb(0x6e6e73))
-                                                .child(count.to_string()),
-                                        )
-                                    }),
+                                    .child(
+                                        div()
+                                            .text_size(px(13.))
+                                            .text_color(rgb(ui::FAINT))
+                                            .child(format!("{count} 本")),
+                                    ),
                             )
                             .child(
-                                div()
-                                    .id("open-epub")
-                                    .px_3()
-                                    .py(px(6.))
-                                    .rounded_lg()
-                                    .bg(rgb(0x1d1d1f))
-                                    .hover(|s| s.bg(rgb(0x3a3a3c)))
-                                    .text_sm()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(0xffffff))
-                                    .cursor_pointer()
-                                    .on_click(|_, _, cx| prompt_open_books(cx))
-                                    .child("打开电子书"),
+                                h_flex()
+                                    .items_center()
+                                    .gap(px(12.))
+                                    .child(
+                                        ui::icon_button(
+                                            "preferences",
+                                            IconName::Settings,
+                                            "阅读默认设置（⌘,）",
+                                            cx,
+                                        )
+                                        .on_click(|_, _, cx| cx.defer(crate::open_preferences)),
+                                    )
+                                    .child(
+                                        ui::button("open-book", "打开电子书", cx)
+                                            .on_click(|_, _, cx| prompt_open_books(cx)),
+                                    ),
                             ),
                     )
-                    .when_some(self.error.clone(), |this, error| {
-                        this.child(
+                    .when_some(self.error.clone(), |view, error| {
+                        view.child(
                             h_flex()
-                                .px_3()
-                                .py_2()
-                                .gap_3()
-                                .rounded_lg()
-                                .bg(rgb(0xfef2f2))
-                                .border_1()
-                                .border_color(rgb(0xfecaca))
-                                .text_xs()
-                                .text_color(rgb(0x991b1b))
-                                .justify_between()
+                                .gap(px(12.))
                                 .items_center()
-                                .child(div().flex_1().min_w_0().child(error))
+                                .p(px(12.))
+                                .bg(rgb(ui::SECONDARY))
+                                .border_1()
+                                .border_color(rgb(ui::BORDER))
+                                .rounded(px(ui::RADIUS))
+                                .child(div().flex_1().min_w_0().text_size(px(12.)).child(error))
                                 .child(
-                                    div()
-                                        .id("dismiss-error")
-                                        .px_2()
-                                        .py(px(2.))
-                                        .rounded_md()
-                                        .cursor_pointer()
-                                        .hover(|s| s.bg(rgb(0xfee2e2)))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.set_error(None, cx)
-                                        }))
-                                        .child("×"),
+                                    ui::icon_button("dismiss-error", IconName::X, "关闭提示", cx)
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| this.set_error(None, cx)),
+                                        ),
                                 ),
                         )
                     })
@@ -935,94 +896,61 @@ impl Render for HistoryView {
                             .flex_1()
                             .items_center()
                             .justify_center()
-                            .rounded_xl()
-                            .bg(rgb(0xffffff))
-                            .border_1()
-                            .border_dashed()
-                            .border_color(rgb(0xd8d3c9))
-                            .p_8()
-                            .gap_2()
+                            .gap(px(12.))
                             .child(
                                 div()
-                                    .w(px(44.))
-                                    .h(px(44.))
-                                    .mb_1()
-                                    .rounded_xl()
-                                    .bg(rgb(0xfef3eb))
-                                    .text_lg()
+                                    .text_size(px(18.))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(0xd96b27))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child("书"),
+                                    .child("从一本书开始"),
                             )
                             .child(
                                 div()
-                                    .text_base()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child("还没有阅读记录"),
+                                    .text_size(px(13.))
+                                    .text_color(rgb(ui::MUTED))
+                                    .child("打开电子书，或将文件拖入此处"),
                             )
                             .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(0x86868b))
-                                    .child("将电子书拖到这里，或点击右上角“打开电子书”（⌘O）"),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(0xa1a1a6))
-                                    .child("支持 EPUB · AZW3 · MOBI · CBZ · FB2"),
+                                ui::button("open-first-book", "打开电子书", cx)
+                                    .on_click(|_, _, cx| prompt_open_books(cx)),
                             )
                             .into_any_element()
                     } else {
-                        div()
-                            .relative()
-                            .flex_1()
-                            .w_full()
-                            .overflow_hidden()
+                        uniform_list(
+                            "history-list",
+                            count,
+                            cx.processor(|this, range: Range<usize>, _, cx| {
+                                range
+                                    .filter_map(|index| {
+                                        this.rows.get(index).map(|row| this.render_row(row, cx))
+                                    })
+                                    .collect::<Vec<_>>()
+                            }),
+                        )
+                        .size_full()
+                        .flex_1()
+                        .track_scroll(&self.scroll_handle)
+                        .into_any_element()
+                    })
+                    .child(
+                        v_flex()
+                            .gap(px(4.))
+                            .items_center()
+                            .pt(px(8.))
+                            .border_t_1()
+                            .border_color(rgb(ui::BORDER))
                             .child(
-                                uniform_list(
-                                    "history-list",
-                                    count,
-                                    cx.processor(|this, range: Range<usize>, _, cx| {
-                                        range
-                                            .filter_map(|ix| {
-                                                this.rows
-                                                    .get(ix)
-                                                    .map(|row| this.render_row(row, cx))
-                                            })
-                                            .collect::<Vec<_>>()
-                                    }),
-                                )
-                                .size_full()
-                                .track_scroll(&self.scroll_handle),
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(rgb(ui::MUTED))
+                                    .child("拖入电子书开始阅读，或按 ⌘O 打开"),
                             )
                             .child(
                                 div()
-                                    .absolute()
-                                    .top_0()
-                                    .right_0()
-                                    .bottom_0()
-                                    .w(Scrollbar::width())
-                                    .child(
-                                        Scrollbar::vertical(&self.scroll_handle)
-                                            .viewport_from_layout(),
-                                    ),
-                            )
-                            .into_any_element()
-                    })
-                    .when(count > 0, |this| {
-                        this.child(
-                            div()
-                                .w_full()
-                                .text_center()
-                                .text_xs()
-                                .text_color(rgb(0xa1a1a6))
-                                .child("点击书目继续阅读 · 拖入 EPUB / AZW3 / MOBI / CBZ / FB2 或按 ⌘O 打开"),
-                        )
-                    }),
+                                    .text_size(px(12.))
+                                    .text_color(rgb(ui::FAINT))
+                                    .child("EPUB · AZW3 / MOBI · CBZ · FB2"),
+                            ),
+                    ),
             )
     }
 }
@@ -1063,7 +991,10 @@ mod tests {
             PathBuf::from("/books/a.epub"),
             Some(PathBuf::from("/covers/a-new.jpg")),
         );
-        assert_eq!(cache.get_fresh(&moved_file, t0 + Duration::from_secs(1)), None);
+        assert_eq!(
+            cache.get_fresh(&moved_file, t0 + Duration::from_secs(1)),
+            None
+        );
         assert_eq!(
             cache.get_fresh(&changed_cover, t0 + Duration::from_secs(1)),
             None
@@ -1117,10 +1048,8 @@ mod tests {
         // Simulate old probe starting first, stalling while a newer probe completes,
         // and then finishing last.
         let mut newer_outcome = None;
-        let old_results = run_probe_batch(
-            vec![(1, key.0.clone(), key.1.clone())],
-            &cancel,
-            |_, _| {
+        let old_results =
+            run_probe_batch(vec![(1, key.0.clone(), key.1.clone())], &cancel, |_, _| {
                 std::thread::sleep(Duration::from_millis(5));
                 let newer_cancel = AtomicBool::new(false);
                 let mut newer = run_probe_batch(
@@ -1131,8 +1060,7 @@ mod tests {
                 newer_outcome = newer.pop();
                 std::thread::sleep(Duration::from_millis(5));
                 (true, true)
-            },
-        );
+            });
 
         let newer = newer_outcome.expect("newer probe outcome");
         let older = old_results.into_iter().next().expect("older probe outcome");
