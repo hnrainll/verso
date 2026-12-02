@@ -192,14 +192,14 @@ fn serve_io<R: Read, W: Write>(
         );
     }
 
-    if path == "/reader.js" {
+    if path == "/reader.mjs" {
         return write_bytes_response(
             writer,
             "200 OK",
             "text/javascript; charset=utf-8",
             Some("public, max-age=3600"),
             None,
-            include_bytes!("reader.js"),
+            include_bytes!("reader.mjs"),
         );
     }
 
@@ -477,20 +477,20 @@ mod tests {
         let html = simulate_get(&format!("/w/{token}/"), &books);
         assert!(html.starts_with("HTTP/1.1 200 OK"));
         assert!(html.contains("<title>Verso</title>"));
-        assert!(html.contains(r#"<script type="module" src="/reader.js"></script>"#));
+        assert!(html.contains(r#"<script type="module" src="/reader.mjs"></script>"#));
         assert!(html.contains("Content-Security-Policy: default-src 'none'; script-src 'self';"));
         assert!(html.contains("Cross-Origin-Resource-Policy: same-origin"));
         assert!(html.contains("Referrer-Policy: no-referrer"));
 
-        let reader_js = simulate_get("/reader.js", &books);
+        let reader_module = simulate_get("/reader.mjs", &books);
         let typography = simulate_get("/reader-typography.mjs", &books);
         assert!(typography.starts_with("HTTP/1.1 200 OK"));
         assert!(typography.contains("Content-Type: text/javascript; charset=utf-8"));
         assert!(typography.contains("export function applyTypography"));
-        assert!(reader_js.starts_with("HTTP/1.1 200 OK"));
-        assert!(reader_js.contains("Content-Type: text/javascript; charset=utf-8"));
-        assert!(reader_js.contains("Cache-Control: public, max-age=3600"));
-        assert!(reader_js.contains("event.detail?.isScript"));
+        assert!(reader_module.starts_with("HTTP/1.1 200 OK"));
+        assert!(reader_module.contains("Content-Type: text/javascript; charset=utf-8"));
+        assert!(reader_module.contains("Cache-Control: public, max-age=3600"));
+        assert!(reader_module.contains("event.detail?.isScript"));
 
         let session = simulate_get(&format!("/w/{token}/session.json"), &books);
         assert!(session.starts_with("HTTP/1.1 200 OK"));
