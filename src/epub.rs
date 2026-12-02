@@ -58,6 +58,7 @@ pub fn parse(path: &Path) -> Result<Epub> {
 
 pub fn parse_reader<R: Read + Seek>(reader: R) -> Result<Epub> {
     let mut zip = ZipArchive::new(reader)?;
+    crate::book::validate_zip_archive(&zip)?;
     let container = String::from_utf8(read_entry_limited(
         &mut zip,
         "META-INF/container.xml",

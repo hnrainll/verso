@@ -1148,11 +1148,25 @@ window.readerFromRust = command => {
 }
 report('ready')
 
+const MAX_BOOK_BYTES = 512 * 1024 * 1024
+
 const sessionResponse = await fetch('session.json')
 const session = sessionResponse.ok ? await sessionResponse.json() : null
 const response = await fetch('book')
 if (response.ok) {
-  const fileName = session?.fileName || 'book.epub'
-  const mimeType = session?.mimeType || response.headers.get('content-type') || 'application/epub+zip'
-  open(new File([await response.blob()], fileName, { type: mimeType }), session)
+  const declaredLen = Number(response.headers.get('content-length') || 0)
+  if (declaredLen > MAX_BOOK_BYTES) {
+    quietChapter.textContent = '打开失败：电子书文件超出大小限制'
+    report('error', { message: 'Book file exceeds size limit' })
+  } else {
+    const blob = await response.blob()
+    if (blob.size > MAX_BOOK_BYTES) {
+      quietChapter.textContent = '打开失败：电子书文件超出大小限制'
+      report('error', { message: 'Book file exceeds size limit' })
+    } else {
+      const fileName = session?.fileName || 'book.epub'
+      const mimeType = session?.mimeType || response.headers.get('content-type') || 'application/epub+zip'
+      open(new File([blob], fileName, { type: mimeType }), session)
+    }
+  }
 }

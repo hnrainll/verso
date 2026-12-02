@@ -12,7 +12,54 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use gpui_webview::WebView;
 use serde_json::Value;
-use std::rc::Rc;
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    sync::atomic::{AtomicBool, Ordering},
+    time::{Duration, Instant},
+};
+
+const MAX_IPC_BODY_BYTES: usize = 8 * 1024 * 1024 + 4096;
+const MAX_NON_METADATA_IPC_BYTES: usize = 64 * 1024;
+const IPC_RATE_WINDOW: Duration = Duration::from_secs(1);
+const IPC_MAX_PER_WINDOW: u32 = 120;
+
+fn is_trusted_ipc_source(request_uri: &str, expected_url: &str) -> bool {
+    let clean = request_uri
+        .split('#')
+        .next()
+        .unwrap_or(request_uri)
+        .split('?')
+        .next()
+        .unwrap_or(request_uri);
+    clean == expected_url || clean.trim_end_matches('/') == expected_url.trim_end_matches('/')
+}
+
+struct IpcRateLimiter {
+    window_start: Instant,
+    count: u32,
+}
+
+impl IpcRateLimiter {
+    fn new() -> Self {
+        Self {
+            window_start: Instant::now(),
+            count: 0,
+        }
+    }
+
+    fn allow(&mut self, now: Instant) -> bool {
+        if now.saturating_duration_since(self.window_start) >= IPC_RATE_WINDOW {
+            self.window_start = now;
+            self.count = 0;
+        }
+        if self.count >= IPC_MAX_PER_WINDOW {
+            return false;
+        }
+        self.count += 1;
+        true
+    }
+}
 
 fn is_valid_highlight_color(color: &str) -> bool {
     matches!(
@@ -50,7 +97,10 @@ impl ReaderWindow {
             let weak_self: WeakEntity<Self> = cx.entity().downgrade();
             let webview = cx.new(|cx| {
                 let allowed_url = url.clone();
+                let expected_ipc_url = url.clone();
                 let allowed_blob_url = format!("blob:{origin}");
+                let rate_limiter = RefCell::new(IpcRateLimiter::new());
+                let cover_sync_started = AtomicBool::new(false);
                 let builder = wry::WebViewBuilder::new()
                     .with_url(&url)
                     .with_navigation_handler(move |next| {
@@ -59,7 +109,17 @@ impl ReaderWindow {
                             || next == "about:blank"
                     })
                     .with_ipc_handler(move |request| {
+                        let source_uri = request.uri().to_string();
+                        if !is_trusted_ipc_source(&source_uri, &expected_ipc_url) {
+                            return;
+                        }
+                        if !rate_limiter.borrow_mut().allow(Instant::now()) {
+                            return;
+                        }
                         let body = request.body();
+                        if body.len() > MAX_IPC_BODY_BYTES {
+                            return;
+                        }
                         if log_ipc {
                             if body.len() <= 2048 {
                                 eprintln!("[foliate-js] {body}");
@@ -73,13 +133,17 @@ impl ReaderWindow {
                         if message.get("managed").and_then(Value::as_bool) != Some(true) {
                             return;
                         }
+                        let kind = message.get("kind").and_then(Value::as_str);
+                        if kind != Some("metadata") && body.len() > MAX_NON_METADATA_IPC_BYTES {
+                            return;
+                        }
                         let cfi = message
                             .get("cfi")
                             .and_then(Value::as_str)
                             .filter(|cfi| cfi.starts_with("epubcfi(") && cfi.len() < 4096);
                         let mut should_refresh_history = false;
                         let mut progress_update: Option<(f64, Option<String>)> = None;
-                        let result = match message.get("kind").and_then(Value::as_str) {
+                        let result = match kind {
                             Some("open-file") => {
                                 let app = async_app.clone();
                                 app.spawn(async move |cx| {
@@ -208,6 +272,9 @@ impl ReaderWindow {
                                     .filter(|raw| !raw.is_empty() && raw.len() < 8 * 1024 * 1024)
                                     .map(str::to_owned);
                                 if let Some(raw_b64) = cover_b64 {
+                                    if cover_sync_started.swap(true, Ordering::Relaxed) {
+                                        return;
+                                    }
                                     let app = async_app.clone();
                                     let bg = bg_executor.clone();
                                     app.spawn(async move |cx| {
@@ -341,5 +408,43 @@ impl Render for ReaderWindow {
                 )
             })
             .child(div().flex_1().w_full().child(self.webview.clone()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{IPC_MAX_PER_WINDOW, IPC_RATE_WINDOW, IpcRateLimiter, is_trusted_ipc_source};
+    use std::time::Instant;
+
+    #[test]
+    fn validates_ipc_source_uri_strictly() {
+        let expected = "http://127.0.0.1:45678/w/abcdef0123456789/";
+        assert!(is_trusted_ipc_source(expected, expected));
+        assert!(is_trusted_ipc_source(
+            "http://127.0.0.1:45678/w/abcdef0123456789/#sec1",
+            expected
+        ));
+        assert!(!is_trusted_ipc_source(
+            "blob:http://127.0.0.1:45678/11111111-2222-3333-4444-555555555555",
+            expected
+        ));
+        assert!(!is_trusted_ipc_source(
+            "http://127.0.0.1:45678/w/other_token/",
+            expected
+        ));
+        assert!(!is_trusted_ipc_source("https://attacker.example/", expected));
+        assert!(!is_trusted_ipc_source("about:blank", expected));
+    }
+
+    #[test]
+    fn rate_limits_ipc_bursts_and_resets_after_window() {
+        let mut limiter = IpcRateLimiter::new();
+        let t0 = Instant::now();
+        limiter.window_start = t0;
+        for _ in 0..IPC_MAX_PER_WINDOW {
+            assert!(limiter.allow(t0));
+        }
+        assert!(!limiter.allow(t0));
+        assert!(limiter.allow(t0 + IPC_RATE_WINDOW));
     }
 }

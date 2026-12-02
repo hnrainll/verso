@@ -27,17 +27,53 @@ const isFBZ = ({ name, type }) =>
     type === 'application/x-zip-compressed-fb2'
     || name.endsWith('.fb2.zip') || name.endsWith('.fbz')
 
+const MAX_ZIP_ENTRIES = 20_000
+const MAX_ZIP_ENTRY_BYTES = 64 * 1024 * 1024
+const MAX_ZIP_TOTAL_BYTES = 512 * 1024 * 1024
+
 const makeZipLoader = async file => {
-    const { configure, ZipReader, BlobReader, TextWriter, BlobWriter } =
+    const { configure, ZipReader, BlobReader } =
         await import('./vendor/zip.js')
     configure({ useWebWorkers: false })
     const reader = new ZipReader(new BlobReader(file))
     const entries = await reader.getEntries()
+    if (entries.length > MAX_ZIP_ENTRIES)
+        throw new Error('Archive exceeds maximum entry count')
+    let declaredTotal = 0
+    for (const entry of entries) {
+        const size = entry.uncompressedSize ?? 0
+        if (size > MAX_ZIP_ENTRY_BYTES)
+            throw new Error(`Archive entry exceeds size limit: ${entry.filename}`)
+        declaredTotal += size
+        if (declaredTotal > MAX_ZIP_TOTAL_BYTES)
+            throw new Error('Archive decompressed size exceeds limit')
+    }
     const map = new Map(entries.map(entry => [entry.filename, entry]))
+    let totalDecompressed = 0
+    const extractBoundedBlob = async (entry, type) => {
+        if ((entry.uncompressedSize ?? 0) > MAX_ZIP_ENTRY_BYTES)
+            throw new Error(`Archive entry exceeds size limit: ${entry.filename}`)
+        const chunks = []
+        let entryBytes = 0
+        const writable = new WritableStream({
+            write(chunk) {
+                const len = chunk?.byteLength ?? 0
+                entryBytes += len
+                totalDecompressed += len
+                if (entryBytes > MAX_ZIP_ENTRY_BYTES)
+                    throw new Error(`Archive entry exceeds size limit: ${entry.filename}`)
+                if (totalDecompressed > MAX_ZIP_TOTAL_BYTES)
+                    throw new Error('Archive total decompressed output exceeds limit')
+                chunks.push(chunk)
+            },
+        })
+        await entry.getData(writable)
+        return new Blob(chunks, type ? { type } : undefined)
+    }
     const load = f => (name, ...args) =>
         map.has(name) ? f(map.get(name), ...args) : null
-    const loadText = load(entry => entry.getData(new TextWriter()))
-    const loadBlob = load((entry, type) => entry.getData(new BlobWriter(type)))
+    const loadText = load(async entry => (await extractBoundedBlob(entry)).text())
+    const loadBlob = load((entry, type) => extractBoundedBlob(entry, type))
     const getSize = name => map.get(name)?.uncompressedSize ?? 0
     return { entries, loadText, loadBlob, getSize }
 }

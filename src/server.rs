@@ -1,14 +1,14 @@
 use rust_embed::RustEmbed;
 use std::{
     collections::HashMap,
+    fmt::Write as _,
     fs::File,
     io::{Read, Write},
     net::{SocketAddr, TcpListener, TcpStream},
     path::{Component, PathBuf},
     sync::{
         Arc, Mutex, OnceLock, RwLock,
-        atomic::{AtomicU64, Ordering},
-        mpsc,
+        mpsc::{self, TrySendError},
     },
     thread,
     time::Duration,
@@ -19,7 +19,10 @@ use std::{
 struct FoliateAssets;
 
 const WORKER_COUNT: usize = 8;
+const MAX_QUEUED_CONNECTIONS: usize = 64;
 const STREAM_BUF_SIZE: usize = 64 * 1024;
+const READ_TIMEOUT: Duration = Duration::from_secs(2);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 const READER_CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline' blob: data:; img-src 'self' blob: data:; font-src 'self' blob: data:; media-src 'self' blob: data:; connect-src 'self' blob:; frame-src 'self' blob:; child-src 'self' blob:; object-src 'none'; base-uri 'self' blob:; form-action 'none'";
 
 struct RegisteredBook {
@@ -31,7 +34,6 @@ struct RegisteredBook {
 struct SharedServer {
     address: SocketAddr,
     books: Arc<RwLock<HashMap<String, RegisteredBook>>>,
-    next_token: AtomicU64,
 }
 
 static SHARED_SERVER: OnceLock<SharedServer> = OnceLock::new();
@@ -49,6 +51,18 @@ impl Drop for ReaderServer {
             guard.remove(&self.token);
         }
     }
+}
+
+fn generate_random_token() -> String {
+    let mut bytes = [0u8; 16];
+    let mut rng = File::open("/dev/urandom").expect("无法打开系统随机源 /dev/urandom");
+    rng.read_exact(&mut bytes)
+        .expect("无法读取加密随机数");
+    let mut token = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        let _ = write!(&mut token, "{b:02x}");
+    }
+    token
 }
 
 fn write_bytes_response<W: Write>(
@@ -72,7 +86,7 @@ fn write_bytes_response<W: Write>(
     }
     write!(
         stream,
-        "Referrer-Policy: no-referrer\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\n\r\n"
+        "Cross-Origin-Resource-Policy: same-origin\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\n\r\n"
     )?;
     if !body.is_empty() {
         stream.write_all(body)?;
@@ -94,7 +108,7 @@ fn stream_file_response<W: Write>(
     let len = file.metadata()?.len();
     write!(
         stream,
-        "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {len}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\n\r\n"
+        "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {len}\r\nCache-Control: no-store\r\nCross-Origin-Resource-Policy: same-origin\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\n\r\n"
     )?;
     let mut buf = [0u8; STREAM_BUF_SIZE];
     loop {
@@ -110,6 +124,7 @@ fn stream_file_response<W: Write>(
 fn serve_io<R: Read, W: Write>(
     reader: &mut R,
     writer: &mut W,
+    expected_host: &str,
     books: &RwLock<HashMap<String, RegisteredBook>>,
 ) -> std::io::Result<()> {
     let mut request = [0u8; 8192];
@@ -117,15 +132,51 @@ fn serve_io<R: Read, W: Write>(
     if length == 0 {
         return Ok(());
     }
-    let first_line = String::from_utf8_lossy(&request[..length]);
-    let path = first_line
-        .lines()
-        .next()
-        .and_then(|line| line.split_whitespace().nth(1))
-        .unwrap_or("/")
-        .split('?')
-        .next()
-        .unwrap_or("/");
+    let raw = String::from_utf8_lossy(&request[..length]);
+    let mut lines = raw.lines();
+    let Some(request_line) = lines.next() else {
+        return write_bytes_response(writer, "400 Bad Request", "text/plain", None, None, b"");
+    };
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next().unwrap_or("");
+    if method != "GET" {
+        return write_bytes_response(
+            writer,
+            "405 Method Not Allowed",
+            "text/plain",
+            None,
+            None,
+            b"",
+        );
+    }
+    let path = parts.next().unwrap_or("/").split('?').next().unwrap_or("/");
+
+    let mut host: Option<&str> = None;
+    let mut origin: Option<&str> = None;
+    for line in lines {
+        if line.is_empty() {
+            break;
+        }
+        if let Some((name, value)) = line.split_once(':') {
+            let name = name.trim();
+            let value = value.trim();
+            if name.eq_ignore_ascii_case("host") {
+                host = Some(value);
+            } else if name.eq_ignore_ascii_case("origin") {
+                origin = Some(value);
+            }
+        }
+    }
+
+    if !host.is_some_and(|h| h.eq_ignore_ascii_case(expected_host)) {
+        return write_bytes_response(writer, "403 Forbidden", "text/plain", None, None, b"");
+    }
+    if let Some(origin) = origin {
+        let expected_origin = format!("http://{expected_host}");
+        if !origin.eq_ignore_ascii_case(&expected_origin) {
+            return write_bytes_response(writer, "403 Forbidden", "text/plain", None, None, b"");
+        }
+    }
 
     if path == "/reader.js" {
         return write_bytes_response(
@@ -235,25 +286,29 @@ fn serve_io<R: Read, W: Write>(
 
 fn serve(
     mut stream: TcpStream,
+    expected_host: &str,
     books: &RwLock<HashMap<String, RegisteredBook>>,
 ) -> std::io::Result<()> {
-    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+    stream.set_read_timeout(Some(READ_TIMEOUT))?;
+    stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
     let mut reader = stream.try_clone()?;
-    serve_io(&mut reader, &mut stream, books)
+    serve_io(&mut reader, &mut stream, expected_host, books)
 }
 
 fn shared_server() -> &'static SharedServer {
     SHARED_SERVER.get_or_init(|| {
         let listener = TcpListener::bind("127.0.0.1:0").expect("无法启动本地阅读页服务器");
         let address = listener.local_addr().expect("无法获取本地端口");
+        let expected_host: Arc<str> = Arc::from(address.to_string());
         let books: Arc<RwLock<HashMap<String, RegisteredBook>>> =
             Arc::new(RwLock::new(HashMap::new()));
-        let (tx, rx) = mpsc::channel::<TcpStream>();
+        let (tx, rx) = mpsc::sync_channel::<TcpStream>(MAX_QUEUED_CONNECTIONS);
         let rx = Arc::new(Mutex::new(rx));
 
         for _ in 0..WORKER_COUNT {
             let worker_rx = rx.clone();
             let worker_books = books.clone();
+            let worker_host = expected_host.clone();
             thread::spawn(move || {
                 loop {
                     let stream = {
@@ -265,12 +320,14 @@ fn shared_server() -> &'static SharedServer {
                             Err(_) => break,
                         }
                     };
-                    if let Err(error) = serve(stream, &worker_books) {
+                    if let Err(error) = serve(stream, &worker_host, &worker_books) {
                         if !matches!(
                             error.kind(),
                             std::io::ErrorKind::BrokenPipe
                                 | std::io::ErrorKind::ConnectionReset
                                 | std::io::ErrorKind::UnexpectedEof
+                                | std::io::ErrorKind::TimedOut
+                                | std::io::ErrorKind::WouldBlock
                         ) {
                             eprintln!("资源请求失败：{error}");
                         }
@@ -282,21 +339,27 @@ fn shared_server() -> &'static SharedServer {
         thread::spawn(move || {
             for incoming in listener.incoming() {
                 match incoming {
-                    Ok(stream) => {
-                        if tx.send(stream).is_err() {
-                            break;
+                    Ok(stream) => match tx.try_send(stream) {
+                        Ok(()) => {}
+                        Err(TrySendError::Full(mut stream)) => {
+                            let _ = stream.set_write_timeout(Some(Duration::from_millis(200)));
+                            let _ = write_bytes_response(
+                                &mut stream,
+                                "503 Service Unavailable",
+                                "text/plain",
+                                None,
+                                None,
+                                b"",
+                            );
                         }
-                    }
+                        Err(TrySendError::Disconnected(_)) => break,
+                    },
                     Err(error) => eprintln!("本地连接失败：{error}"),
                 }
             }
         });
 
-        SharedServer {
-            address,
-            books,
-            next_token: AtomicU64::new(1),
-        }
+        SharedServer { address, books }
     })
 }
 
@@ -306,8 +369,7 @@ pub fn start_server(
     session: String,
 ) -> ReaderServer {
     let server = shared_server();
-    let seq = server.next_token.fetch_add(1, Ordering::Relaxed);
-    let token = format!("b{seq}");
+    let token = generate_random_token();
     if let Ok(mut guard) = server.books.write() {
         guard.insert(
             token.clone(),
@@ -332,7 +394,7 @@ pub fn start_server(
 
 #[cfg(test)]
 mod tests {
-    use super::{FoliateAssets, ReaderServer, RegisteredBook, serve_io};
+    use super::{FoliateAssets, ReaderServer, RegisteredBook, generate_random_token, serve_io};
     use std::{
         collections::HashMap,
         fs,
@@ -340,12 +402,18 @@ mod tests {
         sync::{Arc, RwLock},
     };
 
-    fn simulate_get(path: &str, books: &RwLock<HashMap<String, RegisteredBook>>) -> String {
-        let raw = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
-        let mut reader = Cursor::new(raw.into_bytes());
+    const TEST_HOST: &str = "127.0.0.1:45678";
+
+    fn simulate_raw(raw: &str, books: &RwLock<HashMap<String, RegisteredBook>>) -> String {
+        let mut reader = Cursor::new(raw.as_bytes().to_vec());
         let mut writer = Vec::new();
-        serve_io(&mut reader, &mut writer, books).unwrap();
+        serve_io(&mut reader, &mut writer, TEST_HOST, books).unwrap();
         String::from_utf8(writer).unwrap()
+    }
+
+    fn simulate_get(path: &str, books: &RwLock<HashMap<String, RegisteredBook>>) -> String {
+        let raw = format!("GET {path} HTTP/1.1\r\nHost: {TEST_HOST}\r\nConnection: close\r\n\r\n");
+        simulate_raw(&raw, books)
     }
 
     #[test]
@@ -360,14 +428,25 @@ mod tests {
     }
 
     #[test]
+    fn generates_high_entropy_random_tokens() {
+        let t1 = generate_random_token();
+        let t2 = generate_random_token();
+        assert_eq!(t1.len(), 32);
+        assert_eq!(t2.len(), 32);
+        assert!(t1.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_ne!(t1, t2);
+    }
+
+    #[test]
     fn shared_server_streams_books_and_cleans_up_on_drop() {
         let book_path =
             std::env::temp_dir().join(format!("verso-srv-{}.epub", uuid::Uuid::new_v4()));
         fs::write(&book_path, b"streamed-book-payload").unwrap();
 
         let books = Arc::new(RwLock::new(HashMap::new()));
+        let token = generate_random_token();
         books.write().unwrap().insert(
-            "b1".to_owned(),
+            token.clone(),
             RegisteredBook {
                 file_path: book_path.clone(),
                 mime_type: "application/epub+zip",
@@ -375,17 +454,18 @@ mod tests {
             },
         );
         let handle = ReaderServer {
-            url: "http://127.0.0.1:1/w/b1/".to_owned(),
-            origin: "http://127.0.0.1:1/".to_owned(),
-            token: "b1".to_owned(),
+            url: format!("http://{TEST_HOST}/w/{token}/"),
+            origin: format!("http://{TEST_HOST}/"),
+            token: token.clone(),
             books: books.clone(),
         };
 
-        let html = simulate_get("/w/b1/", &books);
+        let html = simulate_get(&format!("/w/{token}/"), &books);
         assert!(html.starts_with("HTTP/1.1 200 OK"));
         assert!(html.contains("<title>Verso</title>"));
         assert!(html.contains(r#"<script type="module" src="/reader.js"></script>"#));
         assert!(html.contains("Content-Security-Policy: default-src 'none'; script-src 'self';"));
+        assert!(html.contains("Cross-Origin-Resource-Policy: same-origin"));
         assert!(html.contains("Referrer-Policy: no-referrer"));
 
         let reader_js = simulate_get("/reader.js", &books);
@@ -394,13 +474,44 @@ mod tests {
         assert!(reader_js.contains("Cache-Control: public, max-age=3600"));
         assert!(reader_js.contains("event.detail?.isScript"));
 
-        let session = simulate_get("/w/b1/session.json", &books);
+        let session = simulate_get(&format!("/w/{token}/session.json"), &books);
         assert!(session.starts_with("HTTP/1.1 200 OK"));
+        assert!(session.contains("Cross-Origin-Resource-Policy: same-origin"));
         assert!(session.ends_with(r#"{"title":"Demo"}"#));
 
-        let book = simulate_get("/w/b1/book", &books);
+        let book = simulate_get(&format!("/w/{token}/book"), &books);
         assert!(book.starts_with("HTTP/1.1 200 OK"));
+        assert!(book.contains("Cross-Origin-Resource-Policy: same-origin"));
         assert!(book.ends_with("streamed-book-payload"));
+
+        // Reject DNS rebinding / mismatched Host / cross-origin / non-GET requests
+        let evil_host = simulate_raw(
+            &format!(
+                "GET /w/{token}/session.json HTTP/1.1\r\nHost: attacker.example:45678\r\nConnection: close\r\n\r\n"
+            ),
+            &books,
+        );
+        assert!(evil_host.starts_with("HTTP/1.1 403 Forbidden"));
+
+        let missing_host = simulate_raw(
+            &format!("GET /w/{token}/session.json HTTP/1.1\r\nConnection: close\r\n\r\n"),
+            &books,
+        );
+        assert!(missing_host.starts_with("HTTP/1.1 403 Forbidden"));
+
+        let evil_origin = simulate_raw(
+            &format!(
+                "GET /w/{token}/session.json HTTP/1.1\r\nHost: {TEST_HOST}\r\nOrigin: https://attacker.example\r\nConnection: close\r\n\r\n"
+            ),
+            &books,
+        );
+        assert!(evil_origin.starts_with("HTTP/1.1 403 Forbidden"));
+
+        let post_req = simulate_raw(
+            &format!("POST /w/{token}/session.json HTTP/1.1\r\nHost: {TEST_HOST}\r\nConnection: close\r\n\r\n"),
+            &books,
+        );
+        assert!(post_req.starts_with("HTTP/1.1 405 Method Not Allowed"));
 
         let asset = simulate_get("/foliate-js/view.js", &books);
         assert!(asset.starts_with("HTTP/1.1 200 OK"));
@@ -410,7 +521,7 @@ mod tests {
         assert!(forbidden.starts_with("HTTP/1.1 403 Forbidden"));
 
         drop(handle);
-        let after_drop = simulate_get("/w/b1/book", &books);
+        let after_drop = simulate_get(&format!("/w/{token}/book"), &books);
         assert!(after_drop.starts_with("HTTP/1.1 404 Not Found"));
 
         let _ = fs::remove_file(&book_path);
