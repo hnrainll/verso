@@ -114,13 +114,14 @@ struct ProbeOutcome {
 fn run_probe_batch(
     targets: Vec<(i64, PathBuf, Option<PathBuf>)>,
     cancel: &AtomicBool,
-    probe_fn: impl Fn(&Path, Option<&Path>) -> (bool, bool),
+    mut probe_fn: impl FnMut(&Path, Option<&Path>) -> (bool, bool),
 ) -> Vec<ProbeOutcome> {
     let mut results = Vec::with_capacity(targets.len());
     for (id, file_path, cover_path) in targets {
         if cancel.load(Ordering::Relaxed) {
             break;
         }
+        let probed_at = Instant::now();
         let (file_exists, cover_exists) = probe_fn(&file_path, cover_path.as_deref());
         results.push(ProbeOutcome {
             id,
@@ -128,7 +129,7 @@ fn run_probe_batch(
             cover_path,
             file_exists,
             cover_exists,
-            probed_at: Instant::now(),
+            probed_at,
         });
     }
     results
@@ -1102,5 +1103,53 @@ mod tests {
         assert_eq!(calls.load(Ordering::Relaxed), 1);
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].id, 1);
+    }
+
+    #[test]
+    fn probe_started_earlier_cannot_overwrite_newer_probe_that_finished_first() {
+        let cancel = AtomicBool::new(false);
+        let key = (
+            PathBuf::from("/books/raced.epub"),
+            Some(PathBuf::from("/covers/raced.jpg")),
+        );
+        let mut cache = ProbeCache::new(Duration::from_secs(30));
+
+        // Simulate old probe starting first, stalling while a newer probe completes,
+        // and then finishing last.
+        let mut newer_outcome = None;
+        let old_results = run_probe_batch(
+            vec![(1, key.0.clone(), key.1.clone())],
+            &cancel,
+            |_, _| {
+                std::thread::sleep(Duration::from_millis(5));
+                let newer_cancel = AtomicBool::new(false);
+                let mut newer = run_probe_batch(
+                    vec![(1, key.0.clone(), key.1.clone())],
+                    &newer_cancel,
+                    |_, _| (false, true),
+                );
+                newer_outcome = newer.pop();
+                std::thread::sleep(Duration::from_millis(5));
+                (true, true)
+            },
+        );
+
+        let newer = newer_outcome.expect("newer probe outcome");
+        let older = old_results.into_iter().next().expect("older probe outcome");
+        assert!(older.probed_at < newer.probed_at);
+
+        assert!(cache.insert_if_newer(
+            key.clone(),
+            newer.file_exists,
+            newer.cover_exists,
+            newer.probed_at,
+        ));
+        assert!(!cache.insert_if_newer(
+            key.clone(),
+            older.file_exists,
+            older.cover_exists,
+            older.probed_at,
+        ));
+        assert_eq!(cache.get_any(&key), Some((false, true)));
     }
 }
