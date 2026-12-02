@@ -41,6 +41,9 @@ make check
 make test
 ```
 
+`make test` 同时运行解析器安全回归与补丁更新流程测试，需要 Python 3.9+ 和 Node.js 22+。
+`make verify-foliate` 会从锁定上游版本重新应用补丁，比对依赖源码并运行测试。
+
 对任意本地 EPUB，可用 `VERSO_DATA_DIR=/private/tmp/verso-test cargo run -- /path/to/book.epub --self-test` 执行页内交互自测；终端出现 `self-test-complete` 表示目录跳转、选字工具、高亮创建/改色及删除均已运行。
 
 ## 代码结构
@@ -54,5 +57,5 @@ make test
 - `src/book.rs`：多格式识别（EPUB / AZW3 / MOBI / CBZ / FB2 / FBZ）与元数据/封面解析调度。
 - `src/epub.rs`：EPUB OPF 元数据和封面解析。
 - `src/store.rs`：SQLite 阅读历史、进度、高亮与设置（`history.db`）。
-- `foliate-js/`：EPUB 排版代码，随应用编译进可执行文件。升级可使用 `scripts/update-foliate-js.sh [ref]`，当前同步的上游版本记录在 `scripts/foliate-js-upstream.txt`。
+- `foliate-js/`：电子书排版代码，随应用编译进可执行文件。通过 `scripts/update-foliate-js.sh [ref]` 重建；默认使用锁定 commit，显式传 ref 才升级。上游版本与补丁校验值记录在 `scripts/foliate-js-lock.json`；[补丁维护流程](patches/foliate-js/README.md)说明新增、更新与删除补丁的方法。
 - `scripts/package-macos.sh`：创建 macOS 应用包。

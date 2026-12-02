@@ -15,13 +15,14 @@
 - `src/book.rs`：多格式识别（EPUB / MOBI / AZW3 / CBZ / FB2 / FBZ）与元数据/封面解析调度。
 - `src/epub.rs`：EPUB OPF 标题、作者与封面解析，实际排版由 `foliate-js` 负责。
 - `src/store.rs`：精简 SQLite 历史库（`history.db`），按内容 SHA-256 与规范路径双匹配；移出历史仅隐藏并清封面缓存，绝不删除磁盘原文件。
-- `foliate-js/`：vendored 电子书排版引擎，随应用编译进可执行文件。使用 `scripts/update-foliate-js.sh [ref]` 同步上游，版本记录在 `scripts/foliate-js-upstream.txt`。
+- `foliate-js/`：vendored 电子书排版引擎，随应用编译进可执行文件。不得直接维护未记录的修改；使用 `patches/foliate-js/series` 管理独立补丁，流程见 `patches/foliate-js/README.md`。`scripts/update-foliate-js.sh [ref]` 在临时目录应用补丁并通过测试后替换依赖；不传 ref 使用锁定 commit。版本与补丁/源码校验值记录在 `scripts/foliate-js-lock.json`，`scripts/verify-foliate-js.sh` 可从上游重建并检查漂移。
 - `scripts/package-macos.sh`：构建并打包 macOS `.app` 压缩包（含 `packaging/macos/Info.plist` 中的电子书文档关联）。
 
 ## 开发与验证
 
 - `cargo test` 运行元数据解析、历史存储（含文件移动哈希匹配）、URL 解码与资源嵌入测试。
 - `cargo check` 检查构建。
+- `make test-security` 离线运行 JS 解析器与 Python 补丁更新流程回归测试（需要 Python 3.9+、Node.js 22+）；`make test` 同时运行这些测试与 Rust 测试。
 - 使用 `VERSO_DATA_DIR=/private/tmp/verso-test` 指向临时目录进行运行验收，避免触碰日常阅读历史。
 - `VERSO_DATA_DIR=/private/tmp/verso-test cargo run -- /path/to/book.epub --self-test` 可运行页内目录/选字/高亮自测。
 - `scripts/package-macos.sh` 创建可脱离源码目录运行的应用包。

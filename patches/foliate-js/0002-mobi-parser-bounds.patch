@@ -1,0 +1,194 @@
+Subject: [Verso] Reject truncated MOBI indexes and bound decompression and recursion.
+
+Upstream-base: 78914aef4466eb960965702401634c2cb348e9b1
+Reason: Reject truncated MOBI indexes and bound decompression and recursion.
+Regression-tests: tests/security/foliate.test.mjs (INDX hang, variable integers, PalmDOC, HUFF)
+Removal: Remove only after equivalent upstream behavior passes the regression tests.
+
+diff --git a/mobi.js b/mobi.js
+--- a/mobi.js
++++ b/mobi.js
+@@ -193,13 +193,26 @@
+ 
+ const getDecoder = x => new TextDecoder(MOBI_ENCODING[x])
+ 
++const MAX_MOBI_RECORD_DECOMPRESSED = 16 * 1024 * 1024
++const MAX_HUFF_DEPTH = 32
++const MAX_INDX_RECORDS = 100_000
++const MAX_INDX_ENTRIES = 200_000
++const MAX_TAG_VALUES = 65_536
++
+ const getVarLen = (byteArray, i = 0) => {
+-    let value = 0, length = 0
++    if (i < 0 || i >= byteArray.length)
++        throw new Error('Truncated MOBI variable-length integer')
++    let value = 0, length = 0, terminated = false
+     for (const byte of byteArray.subarray(i, i + 4)) {
+         value = (value << 7) | (byte & 0b111_1111) >>> 0
+         length++
+-        if (byte & 0b1000_0000) break
+-    }
++        if (byte & 0b1000_0000) {
++            terminated = true
++            break
++        }
++    }
++    if (length === 0 || !terminated)
++        throw new Error('Truncated MOBI variable-length integer')
+     return { value, length }
+ }
+ 
+@@ -221,6 +234,7 @@
+ }
+ 
+ const countUnsetEnd = x => {
++    if (!x) return 0
+     let count = 0
+     while ((x & 1) === 0) x = x >> 1, count++
+     return count
+@@ -248,6 +262,8 @@
+         }
+         // compressed from space plus char
+         else output.push(32, byte ^ 0b1000_0000)
++        if (output.length > MAX_MOBI_RECORD_DECOMPRESSED)
++            throw new Error('MOBI record decompressed size exceeds limit')
+     }
+     return Uint8Array.from(output)
+ }
+@@ -298,27 +314,36 @@
+         }
+     }
+ 
+-    const decompress = byteArray => {
++    const decompress = (byteArray, depth = 0) => {
++        if (depth > MAX_HUFF_DEPTH) throw new Error('MOBI HUFF/CDIC recursion limit exceeded')
+         let output = new Uint8Array()
+         const bitLength = byteArray.byteLength * 8
+         for (let i = 0; i < bitLength;) {
+             const bits = Number(read32Bits(byteArray, i))
+             let [found, codeLength, value] = table1[bits >>> 24]
+             if (!found) {
+-                while (bits >>> (32 - codeLength) < table2[codeLength][0])
++                while (codeLength > 0 && codeLength <= 32
++                    && bits >>> (32 - codeLength) < table2[codeLength][0])
+                     codeLength += 1
++                if (codeLength <= 0 || codeLength > 32)
++                    throw new Error('Invalid MOBI HUFF code length')
+                 value = table2[codeLength][1]
+             }
++            if (codeLength <= 0) throw new Error('Invalid MOBI HUFF code length')
+             if ((i += codeLength) > bitLength) break
+ 
+             const code = value - (bits >>> (32 - codeLength))
+-            let [result, decompressed] = dictionary[code]
++            const entry = dictionary[code]
++            if (!entry) throw new Error('Invalid MOBI CDIC dictionary index')
++            let [result, decompressed] = entry
+             if (!decompressed) {
+                 // the result is itself compressed
+-                result = decompress(result)
++                result = decompress(result, depth + 1)
+                 // cache the result for next time
+                 dictionary[code] = [result, true]
+             }
++            if (output.byteLength + result.byteLength > MAX_MOBI_RECORD_DECOMPRESSED)
++                throw new Error('MOBI HUFF/CDIC decompressed size exceeds limit')
+             output = concatTypedArray(output, result)
+         }
+         return output
+@@ -330,11 +355,15 @@
+     const indxRecord = await loadRecord(indxIndex)
+     const indx = getStruct(INDX_HEADER, indxRecord)
+     if (indx.magic !== 'INDX') throw new Error('Invalid INDX record')
++    if (indx.numCncx > MAX_INDX_RECORDS || indx.numRecords > MAX_INDX_RECORDS)
++        throw new Error('MOBI INDX record count exceeds limit')
+     const decoder = getDecoder(indx.encoding)
+ 
+     const tagxBuffer = indxRecord.slice(indx.length)
+     const tagx = getStruct(TAGX_HEADER, tagxBuffer)
+     if (tagx.magic !== 'TAGX') throw new Error('Invalid TAGX section')
++    if (tagx.length < 12 || (tagx.length - 12) % 4 !== 0 || tagx.length > tagxBuffer.byteLength)
++        throw new Error('Invalid TAGX length')
+     const numTags = (tagx.length - 12) / 4
+     const tagTable = Array.from({ length: numTags }, (_, i) =>
+         new Uint8Array(tagxBuffer.slice(12 + i * 4, 12 + i * 4 + 4)))
+@@ -348,6 +377,8 @@
+             const index = pos
+             const { value, length } = getVarLen(array, pos)
+             pos += length
++            if (pos + value > array.byteLength)
++                throw new Error('Truncated MOBI CNCX record')
+             const result = record.slice(pos, pos + value)
+             pos += value
+             cncx[cncxRecordOffset + index] = decoder.decode(result)
+@@ -361,15 +392,27 @@
+         const array = new Uint8Array(record)
+         const indx = getStruct(INDX_HEADER, record)
+         if (indx.magic !== 'INDX') throw new Error('Invalid INDX record')
++        if (indx.numRecords > MAX_INDX_ENTRIES)
++            throw new Error('MOBI INDX entry count exceeds limit')
+         for (let j = 0; j < indx.numRecords; j++) {
++            if (table.length >= MAX_INDX_ENTRIES)
++                throw new Error('MOBI INDX total entries exceed limit')
+             const offsetOffset = indx.idxt + 4 + 2 * j
++            if (offsetOffset + 2 > array.byteLength)
++                throw new Error('Truncated MOBI IDXT table')
+             const offset = getUint(record.slice(offsetOffset, offsetOffset + 2))
++            if (offset + 1 > array.byteLength)
++                throw new Error('Truncated MOBI INDX entry')
+ 
+             const length = getUint(record.slice(offset, offset + 1))
++            if (offset + 1 + length > array.byteLength)
++                throw new Error('Truncated MOBI INDX entry name')
+             const name = getString(record.slice(offset + 1, offset + 1 + length))
+ 
+             const tags = []
+             const startPos = offset + 1 + length
++            if (startPos + tagx.numControlBytes > array.byteLength)
++                throw new Error('Truncated MOBI INDX control bytes')
+             let controlByteIndex = 0
+             let pos = startPos + tagx.numControlBytes
+             for (const [tag, numValues, mask, end] of tagTable) {
+@@ -377,8 +420,10 @@
+                     controlByteIndex++
+                     continue
+                 }
+-                const offset = startPos + controlByteIndex
+-                const value = getUint(record.slice(offset, offset + 1)) & mask
++                const ctrlOffset = startPos + controlByteIndex
++                if (ctrlOffset >= array.byteLength)
++                    throw new Error('Truncated MOBI INDX control byte')
++                const value = getUint(record.slice(ctrlOffset, ctrlOffset + 1)) & mask
+                 if (value === mask) {
+                     if (countBitsSet(mask) > 1) {
+                         const { value, length } = getVarLen(array, pos)
+@@ -392,19 +437,28 @@
+             for (const [tag, valueCount, valueBytes, numValues] of tags) {
+                 const values = []
+                 if (valueCount != null) {
+-                    for (let i = 0; i < valueCount * numValues; i++) {
++                    const totalValues = valueCount * numValues
++                    if (totalValues > MAX_TAG_VALUES)
++                        throw new Error('MOBI INDX tag value count exceeds limit')
++                    for (let k = 0; k < totalValues; k++) {
+                         const { value, length } = getVarLen(array, pos)
+                         values.push(value)
+                         pos += length
+                     }
+                 } else {
++                    if (valueBytes > array.byteLength - pos)
++                        throw new Error('Truncated MOBI INDX tag values')
+                     let count = 0
+                     while (count < valueBytes) {
+                         const { value, length } = getVarLen(array, pos)
++                        if (length <= 0 || values.length >= MAX_TAG_VALUES)
++                            throw new Error('Invalid MOBI INDX tag value stream')
+                         values.push(value)
+                         pos += length
+                         count += length
+                     }
++                    if (count > valueBytes)
++                        throw new Error('Overrun MOBI INDX tag values')
+                 }
+                 tagMap[tag] = values
+             }

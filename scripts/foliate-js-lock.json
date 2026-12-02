@@ -1,0 +1,45 @@
+{
+  "files": {
+    "LICENSE": "b621ffc351fe263bc9b09dd0bc1c9332fda9c462a3904c1e4f0b4d3236b9c28c",
+    "comic-book.js": "7f3bf77561ca77300d5244015fcb1f73805787db246928074dc49fb56c88762e",
+    "epub.js": "dfe347495039e9b5991478986ec6b7713cf9efbcd8f475a77ef7b967c5176298",
+    "epubcfi.js": "e1a688ad5c84bf31f33cef467f92c7a6d060a0f17ec37c1d3c048e9c7b1cf645",
+    "fb2.js": "09a7890bf191f1b6c6dd435fae2868b86c75e73e00731b0051c02f2a998a180a",
+    "fixed-layout.js": "7aee1d15d8e0479b8a6c59a20304b250dafc4c7dc158147a2b2c6bed9e180b4c",
+    "footnotes.js": "d377b45d2ac05290c42873612ec0a92e640938e8be8ed850a467133a883388de",
+    "mobi.js": "1cd532f6cafa35282cf0e96693a12a891fa68557d584e4702819712da291625a",
+    "overlayer.js": "d3d3396e3083277ccbd4f17c407621159b22a407107e43ce75ca3014578094fb",
+    "paginator.js": "51cec81572d5d182e231fe68ce9c3b5489a0976b36172060516336ba893565ea",
+    "pdf.js": "b4adb15889d970f5dd79b27461ad04e7e5be1804178f9641ad1e6a021f6f0581",
+    "progress.js": "544f5e90babc0cb31c5caf971a5f06dd6249ec06600cb62f672fa7179811fde1",
+    "search.js": "31e846bdc095a645de0e94f7baa2c9e136561a363a2f774d4032e72cfa1fb0ef",
+    "text-walker.js": "4ad740ab6142b5be428700ef4d270253cef6649cf6e047ae7d2698a7aec65e92",
+    "tts.js": "530d34605b758a5e2260438964a85bb9909bcb49e8848e303fe22cac63859026",
+    "vendor/fflate.js": "e63bcc21f83a43e5f71d5cbefd351ff4d4dbd57bef8b29ad65c8bd65752f6e6b",
+    "vendor/zip.js": "2a0d43157e4a447c6e43351225758795b75a33e8dfec10c6767248df2182949a",
+    "view.js": "d0bdae9b84684177607a784b84d0c9b6de662f78380c58e1606a3714089dec79"
+  },
+  "patches": [
+    {
+      "file": "0001-bound-zip-decompression.patch",
+      "sha256": "2293555d20be9de7f7dbbdf00344db91f95a8e825eb245c764eecacd8cc9c681"
+    },
+    {
+      "file": "0002-mobi-parser-bounds.patch",
+      "sha256": "b4089174b43dca6b5b3533292f33d42f9aef3408cfa480bf10ae638b419ed85b"
+    },
+    {
+      "file": "0003-disable-unbundled-pdf.patch",
+      "sha256": "1c16aa576c62f6de6e12c4e49efa7593d47885b51882ba1d1a49e324cc66f62f"
+    }
+  ],
+  "series_sha256": "262ad7e8d936e4b86bfaeea0e5ba38687fddc713f083d3ca7513e235f3e23617",
+  "source_files_sha256": "945db4352c0af97c3d2be21c8be0bd6b82c7acf70fb45d74915e90ce2826c49c",
+  "upstream": {
+    "commit": "78914aef4466eb960965702401634c2cb348e9b1",
+    "date": "2026-05-01",
+    "repo": "https://github.com/johnfactotum/foliate-js",
+    "subject": "Use original hrefs for external links and add isExternal in fb2.js (#129)"
+  },
+  "version": 1
+}

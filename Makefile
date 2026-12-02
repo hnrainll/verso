@@ -1,11 +1,11 @@
 .DEFAULT_GOAL := help
 
 TEST_DATA_DIR ?= /private/tmp/verso-test
-REF ?= main
+REF ?=
 APP_NAME := Verso.app
 DIST_ZIP := dist/Verso-2.0.0-macos.zip
 
-.PHONY: help run dev open self-test check test fmt fmt-check lint build package install update-foliate clean-dist clean
+.PHONY: help run dev open self-test check test test-security verify-foliate fmt fmt-check lint build package install update-foliate clean-dist clean
 
 help: ## 显示可用命令
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## / {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -36,8 +36,15 @@ check: ## 编译检查与 Info.plist 校验
 	plutil -lint packaging/macos/Info.plist
 	cargo check
 
-test: ## 运行单元测试
+test: test-security ## 运行 Rust 与安全回归测试
 	cargo test
+
+test-security: ## 离线运行解析器与依赖更新流程安全测试（需要 Python 3、Node.js 22+）
+	python3 -m unittest discover -s tests/security -p 'test_*.py'
+	node --test --test-timeout=15000 tests/security/foliate.test.mjs
+
+verify-foliate: ## 从固定上游版本重放补丁、检查源码漂移并测试
+	scripts/verify-foliate-js.sh
 
 fmt: ## 格式化 Rust 代码
 	cargo fmt
@@ -62,8 +69,8 @@ install: package ## 打包并安装 Verso.app 到 /Applications
 	cp -R "$$tmp_dir/$(APP_NAME)" "/Applications/$(APP_NAME)"; \
 	echo "已安装到 /Applications/$(APP_NAME)"
 
-update-foliate: ## 同步上游 foliate-js（可传 REF=<branch|commit>，默认 main）
-	scripts/update-foliate-js.sh "$(REF)"
+update-foliate: ## 重建 foliate-js（默认锁定版本，传 REF=<branch|commit> 升级）
+	scripts/update-foliate-js.sh $(if $(REF),"$(REF)")
 
 clean-dist: ## 清理 dist/ 与临时测试数据目录
 	rm -rf dist "$(TEST_DATA_DIR)"

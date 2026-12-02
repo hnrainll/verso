@@ -2,4 +2,4 @@ repo=https://github.com/johnfactotum/foliate-js
 commit=78914aef4466eb960965702401634c2cb348e9b1
 date=2026-05-01
 subject=Use original hrefs for external links and add isExternal in fb2.js (#129)
-local_patches=view.js (bounded zip decompression limits), mobi.js (bounds checks on getVarLen/INDX/HUFF/PalmDOC to prevent infinite loops & OOM)
+local_patches=0001-bound-zip-decompression.patch,0002-mobi-parser-bounds.patch,0003-disable-unbundled-pdf.patch
