@@ -1,11 +1,11 @@
 use crate::{
     AppState, NextPage, PrevPage, ToggleAppearance, ToggleFullscreen, ToggleNotes, ToggleToc,
     book::decode_base64,
-    open_book_paths, open_or_focus_history_window, prompt_open_books, refresh_history,
+    open_book_paths, open_or_focus_history_window, prompt_open_books,
     server::ReaderServer,
     settings::{ReaderSettings, is_valid_theme, theme_bg},
     store::Store,
-    thumbnail, update_history_progress,
+    thumbnail, update_history_metadata, update_history_progress,
 };
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder;
@@ -231,7 +231,13 @@ impl ReaderWindow {
                                                 author.as_deref(),
                                                 cover.as_deref(),
                                             ) {
-                                                Ok(true) => refresh_history(cx),
+                                                Ok(true) => {
+                                                    if let Ok(Some(updated)) =
+                                                        store.get_entry(book_id)
+                                                    {
+                                                        update_history_metadata(updated, cx);
+                                                    }
+                                                }
                                                 Ok(false) => {}
                                                 Err(error) => eprintln!("保存阅读数据失败：{error}"),
                                             }
@@ -260,7 +266,12 @@ impl ReaderWindow {
                         } else if should_refresh_history {
                             let app = async_app.clone();
                             app.spawn(async move |cx| {
-                                let _ = cx.update(refresh_history);
+                                let _ = cx.update(|cx| {
+                                    let store = cx.global::<AppState>().store.clone();
+                                    if let Ok(Some(updated)) = store.get_entry(book_id) {
+                                        update_history_metadata(updated, cx);
+                                    }
+                                });
                             })
                             .detach();
                         } else if let Some((fraction, chapter)) = progress_update {

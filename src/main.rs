@@ -20,10 +20,10 @@ use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
     env,
-    path::PathBuf,
+    path::{Path, PathBuf},
     rc::Rc,
 };
-use store::{HistoryEntry, Store, hash_file};
+use store::{HistoryEntry, Store, hash_file, normalize_path};
 
 actions!(
     verso,
@@ -41,10 +41,52 @@ actions!(
     ]
 );
 
+struct OpenBookRegistry<H: Copy + Eq> {
+    by_id: HashMap<i64, (PathBuf, H)>,
+}
+
+impl<H: Copy + Eq> OpenBookRegistry<H> {
+    fn new() -> Self {
+        Self {
+            by_id: HashMap::new(),
+        }
+    }
+
+    fn insert(&mut self, book_id: i64, canonical_path: PathBuf, handle: H) {
+        self.by_id.insert(book_id, (canonical_path, handle));
+    }
+
+    fn remove(&mut self, book_id: i64) {
+        self.by_id.remove(&book_id);
+    }
+
+    fn get_live_by_id(&mut self, book_id: i64, is_live: impl Fn(H) -> bool) -> Option<H> {
+        let &(_, handle) = self.by_id.get(&book_id)?;
+        if is_live(handle) {
+            Some(handle)
+        } else {
+            self.by_id.remove(&book_id);
+            None
+        }
+    }
+
+    fn get_live_by_path(
+        &mut self,
+        canonical_path: &Path,
+        is_live: impl Fn(H) -> bool,
+    ) -> Option<(i64, H)> {
+        self.by_id.retain(|_, (_, handle)| is_live(*handle));
+        self.by_id
+            .iter()
+            .find(|(_, (path, _))| path == canonical_path)
+            .map(|(&id, (_, handle))| (id, *handle))
+    }
+}
+
 struct AppState {
     store: Rc<Store>,
     history_window: Option<(AnyWindowHandle, WeakEntity<HistoryView>)>,
-    open_books: HashMap<i64, AnyWindowHandle>,
+    open_books: OpenBookRegistry<AnyWindowHandle>,
     opening_paths: HashSet<PathBuf>,
     last_error: Option<String>,
 }
@@ -62,14 +104,27 @@ fn file_url_to_path(raw: &str) -> Option<PathBuf> {
     is_supported_book_path(&path).then_some(path)
 }
 
-fn refresh_history(cx: &mut App) {
+fn upsert_history_entry(entry: HistoryEntry, force_probe: bool, cx: &mut App) {
     let target = cx
         .global::<AppState>()
         .history_window
         .as_ref()
         .and_then(|(_, weak)| weak.upgrade());
     if let Some(view) = target {
-        view.update(cx, |history, cx| history.reload(cx));
+        view.update(cx, |history, cx| {
+            history.upsert_entry(entry, force_probe, cx)
+        });
+    }
+}
+
+fn update_history_metadata(entry: HistoryEntry, cx: &mut App) {
+    let target = cx
+        .global::<AppState>()
+        .history_window
+        .as_ref()
+        .and_then(|(_, weak)| weak.upgrade());
+    if let Some(view) = target {
+        view.update(cx, |history, cx| history.update_metadata(entry, cx));
     }
 }
 
@@ -91,8 +146,41 @@ fn update_history_progress(
     }
 }
 
-fn schedule_refresh_history(cx: &mut App) {
-    cx.defer(refresh_history);
+fn activate_open_book_by_id(book_id: i64, cx: &mut App) -> bool {
+    let windows = cx.windows();
+    let handle = cx
+        .global_mut::<AppState>()
+        .open_books
+        .get_live_by_id(book_id, |h| windows.contains(&h));
+    if let Some(handle) = handle {
+        if handle
+            .update(cx, |_, window, _| window.activate_window())
+            .is_ok()
+        {
+            return true;
+        }
+        cx.global_mut::<AppState>().open_books.remove(book_id);
+    }
+    false
+}
+
+fn activate_open_book_by_path(path: &Path, cx: &mut App) -> bool {
+    let canonical = normalize_path(path);
+    let windows = cx.windows();
+    let matched = cx
+        .global_mut::<AppState>()
+        .open_books
+        .get_live_by_path(&canonical, |h| windows.contains(&h));
+    if let Some((book_id, handle)) = matched {
+        if handle
+            .update(cx, |_, window, _| window.activate_window())
+            .is_ok()
+        {
+            return true;
+        }
+        cx.global_mut::<AppState>().open_books.remove(book_id);
+    }
+    false
 }
 
 fn open_or_focus_history_window(cx: &mut App) {
@@ -103,7 +191,7 @@ fn open_or_focus_history_window(cx: &mut App) {
                 .is_ok();
         if focused {
             if let Some(view) = weak.upgrade() {
-                view.update(cx, |history, cx| history.reload(cx));
+                view.update(cx, |history, cx| history.reload(false, cx));
             }
             return;
         }
@@ -136,16 +224,8 @@ fn open_reader_for_entry(
     self_test: bool,
     cx: &mut App,
 ) -> anyhow::Result<()> {
-    if let Some(existing_handle) = cx.global::<AppState>().open_books.get(&entry.id).copied() {
-        if cx.windows().contains(&existing_handle)
-            && existing_handle
-                .update(cx, |_, window, _| window.activate_window())
-                .is_ok()
-        {
-            schedule_refresh_history(cx);
-            return Ok(());
-        }
-        cx.global_mut::<AppState>().open_books.remove(&entry.id);
+    if !self_test && activate_open_book_by_id(entry.id, cx) {
+        return Ok(());
     }
 
     let store = cx.global::<AppState>().store.clone();
@@ -210,11 +290,14 @@ fn open_reader_for_entry(
         ..Default::default()
     };
     let log_ipc = cfg!(debug_assertions) || self_test;
+    let canonical_path = normalize_path(&entry.file_path);
     let (handle, _) = gpui_kit::open_window(options, cx, move |window, cx| {
         ReaderWindow::new(window, cx, server, store, book_id, settings.theme, log_ipc)
     })?;
-    cx.global_mut::<AppState>().open_books.insert(book_id, handle);
-    schedule_refresh_history(cx);
+    cx.global_mut::<AppState>()
+        .open_books
+        .insert(book_id, canonical_path, handle);
+    cx.defer(move |cx| upsert_history_entry(entry, false, cx));
     Ok(())
 }
 
@@ -240,15 +323,20 @@ fn show_book_errors(errors: Vec<String>, cx: &mut App) {
 
 fn open_book_paths(paths: Vec<PathBuf>, self_test: bool, cx: &mut App) {
     let mut queued = Vec::new();
-    {
-        let opening = &mut cx.global_mut::<AppState>().opening_paths;
-        for path in paths {
-            if !is_supported_book_path(&path) {
-                continue;
-            }
-            if opening.insert(path.clone()) {
-                queued.push(path);
-            }
+    for path in paths {
+        if !is_supported_book_path(&path) {
+            continue;
+        }
+        if !self_test && activate_open_book_by_path(&path, cx) {
+            continue;
+        }
+        let dedup_key = normalize_path(&path);
+        if cx
+            .global_mut::<AppState>()
+            .opening_paths
+            .insert(dedup_key.clone())
+        {
+            queued.push((path, dedup_key));
         }
     }
     if queued.is_empty() {
@@ -258,7 +346,7 @@ fn open_book_paths(paths: Vec<PathBuf>, self_test: bool, cx: &mut App) {
     let bg = cx.background_executor().clone();
     cx.spawn(async move |cx| {
         let mut errors = Vec::new();
-        for path in queued {
+        for (path, dedup_key) in queued {
             let task_path = path.clone();
             let prepared = bg
                 .spawn(async move {
@@ -270,7 +358,7 @@ fn open_book_paths(paths: Vec<PathBuf>, self_test: bool, cx: &mut App) {
                 .await;
 
             let _ = cx.update(|cx| {
-                cx.global_mut::<AppState>().opening_paths.remove(&path);
+                cx.global_mut::<AppState>().opening_paths.remove(&dedup_key);
                 let outcome = prepared.and_then(|(file_hash, parsed)| {
                     let store = cx.global::<AppState>().store.clone();
                     let entry = store.record_open_with_hash(&path, &file_hash, &parsed)?;
@@ -399,7 +487,7 @@ fn main() {
         cx.set_global(AppState {
             store,
             history_window: None,
-            open_books: HashMap::new(),
+            open_books: OpenBookRegistry::new(),
             opening_paths: HashSet::new(),
             last_error: None,
         });
@@ -418,8 +506,8 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::file_url_to_path;
-    use std::path::PathBuf;
+    use super::{OpenBookRegistry, file_url_to_path};
+    use std::path::{Path, PathBuf};
 
     #[test]
     fn decodes_macos_file_urls_for_supported_books() {
@@ -445,5 +533,34 @@ mod tests {
         );
         assert_eq!(file_url_to_path("file:///tmp/notes.txt"), None);
         assert_eq!(file_url_to_path("file:///tmp/manual.pdf"), None);
+    }
+
+    #[test]
+    fn open_book_registry_activates_by_id_or_path_and_prunes_closed_windows() {
+        let mut reg: OpenBookRegistry<u32> = OpenBookRegistry::new();
+        let path_a = PathBuf::from("/books/a.epub");
+        let path_b = PathBuf::from("/books/b.epub");
+        reg.insert(1, path_a.clone(), 101);
+        reg.insert(2, path_b.clone(), 202);
+
+        // Duplicate open by id and canonical path hits live windows
+        let live_all = |h: u32| h == 101 || h == 202;
+        assert_eq!(reg.get_live_by_id(1, live_all), Some(101));
+        assert_eq!(reg.get_live_by_path(&path_a, live_all), Some((1, 101)));
+        assert_eq!(reg.get_live_by_path(&path_b, live_all), Some((2, 202)));
+
+        // Close window 101 -> stale handle pruned and allows reopening
+        let only_202 = |h: u32| h == 202;
+        assert_eq!(reg.get_live_by_path(&path_a, only_202), None);
+        assert_eq!(reg.get_live_by_id(1, only_202), None);
+        assert_eq!(reg.get_live_by_path(&path_b, only_202), Some((2, 202)));
+
+        // Reopen book 1 at a relocated path with a new window handle
+        let relocated_a = PathBuf::from("/books/moved/a.epub");
+        reg.insert(1, relocated_a.clone(), 303);
+        let live_new = |h: u32| h == 202 || h == 303;
+        assert_eq!(reg.get_live_by_path(Path::new("/books/a.epub"), live_new), None);
+        assert_eq!(reg.get_live_by_path(&relocated_a, live_new), Some((1, 303)));
+        assert_eq!(reg.get_live_by_id(1, live_new), Some(303));
     }
 }

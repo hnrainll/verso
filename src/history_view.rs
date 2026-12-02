@@ -1,5 +1,5 @@
 use crate::{
-    AppState,
+    AppState, activate_open_book_by_id,
     book::{is_supported_book_path, parse_book_file},
     open_book_paths, open_reader_for_entry, prompt_open_books,
     store::{HistoryEntry, Store, hash_file},
@@ -14,8 +14,84 @@ use std::{
     ops::Range,
     path::{Path, PathBuf},
     rc::Rc,
-    sync::OnceLock,
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
 };
+
+const PROBE_TTL: Duration = Duration::from_secs(30);
+
+type ProbeKey = (PathBuf, Option<PathBuf>);
+
+#[derive(Clone, Copy, Debug)]
+struct ProbeCacheEntry {
+    file_exists: bool,
+    cover_exists: bool,
+    probed_at: Instant,
+}
+
+struct ProbeCache {
+    entries: HashMap<ProbeKey, ProbeCacheEntry>,
+    ttl: Duration,
+}
+
+impl ProbeCache {
+    fn new(ttl: Duration) -> Self {
+        Self {
+            entries: HashMap::new(),
+            ttl,
+        }
+    }
+
+    fn get_fresh(&self, key: &ProbeKey, now: Instant) -> Option<(bool, bool)> {
+        let entry = self.entries.get(key)?;
+        (now.saturating_duration_since(entry.probed_at) < self.ttl)
+            .then_some((entry.file_exists, entry.cover_exists))
+    }
+
+    fn get_any(&self, key: &ProbeKey) -> Option<(bool, bool)> {
+        self.entries
+            .get(key)
+            .map(|e| (e.file_exists, e.cover_exists))
+    }
+
+    fn insert(&mut self, key: ProbeKey, file_exists: bool, cover_exists: bool, now: Instant) {
+        self.entries.insert(
+            key,
+            ProbeCacheEntry {
+                file_exists,
+                cover_exists,
+                probed_at: now,
+            },
+        );
+    }
+
+    fn invalidate(&mut self, key: &ProbeKey) {
+        self.entries.remove(key);
+    }
+
+    fn retain_keys(&mut self, live: &std::collections::HashSet<ProbeKey>) {
+        self.entries.retain(|k, _| live.contains(k));
+    }
+}
+
+fn run_probe_batch(
+    targets: Vec<(i64, PathBuf, Option<PathBuf>)>,
+    cancel: &AtomicBool,
+    probe_fn: impl Fn(&Path, Option<&Path>) -> (bool, bool),
+) -> Vec<(i64, PathBuf, Option<PathBuf>, bool, bool)> {
+    let mut results = Vec::with_capacity(targets.len());
+    for (id, file_path, cover_path) in targets {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        let (file_exists, cover_exists) = probe_fn(&file_path, cover_path.as_deref());
+        results.push((id, file_path, cover_path, file_exists, cover_exists));
+    }
+    results
+}
 
 fn cached_home_dir() -> Option<&'static PathBuf> {
     static HOME: OnceLock<Option<PathBuf>> = OnceLock::new();
@@ -67,7 +143,9 @@ pub struct HistoryView {
     store: Rc<Store>,
     rows: Vec<HistoryRow>,
     scroll_handle: UniformListScrollHandle,
+    probe_cache: ProbeCache,
     probe_generation: u64,
+    probe_cancel: Option<Arc<AtomicBool>>,
     error: Option<String>,
 }
 
@@ -86,20 +164,28 @@ impl HistoryView {
                 store,
                 rows,
                 scroll_handle: UniformListScrollHandle::new(),
+                probe_cache: ProbeCache::new(PROBE_TTL),
                 probe_generation: 0,
+                probe_cancel: None,
                 error: initial_error.or(load_error),
             };
-            this.spawn_existence_probe(cx);
+            this.spawn_existence_probe(false, cx);
             this
         })
     }
 
-    fn spawn_existence_probe(&mut self, cx: &mut Context<Self>) {
-        self.probe_generation = self.probe_generation.wrapping_add(1);
-        let generation = self.probe_generation;
+    fn spawn_existence_probe(&mut self, force: bool, cx: &mut Context<Self>) {
+        let now = Instant::now();
         let targets: Vec<(i64, PathBuf, Option<PathBuf>)> = self
             .rows
             .iter()
+            .filter(|row| {
+                if force {
+                    return true;
+                }
+                let key = (row.entry.file_path.clone(), row.entry.cover_path.clone());
+                self.probe_cache.get_fresh(&key, now).is_none()
+            })
             .map(|row| {
                 (
                     row.entry.id,
@@ -111,38 +197,56 @@ impl HistoryView {
         if targets.is_empty() {
             return;
         }
+        if let Some(prev_cancel) = self.probe_cancel.take() {
+            prev_cancel.store(true, Ordering::Relaxed);
+        }
+        self.probe_generation = self.probe_generation.wrapping_add(1);
+        let generation = self.probe_generation;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.probe_cancel = Some(cancel.clone());
+
         let bg = cx.background_executor().clone();
         cx.spawn(async move |view, cx| {
-            let results: Vec<(i64, bool, bool)> = bg
+            let results = bg
                 .spawn(async move {
-                    targets
-                        .into_iter()
-                        .map(|(id, file_path, cover_path)| {
-                            let file_exists = file_path.exists();
-                            let cover_exists = cover_path.as_ref().is_some_and(|p| p.exists());
-                            (id, file_exists, cover_exists)
-                        })
-                        .collect()
+                    run_probe_batch(targets, &cancel, |file_path, cover_path| {
+                        let file_exists = file_path.exists();
+                        let cover_exists = cover_path.is_some_and(Path::exists);
+                        (file_exists, cover_exists)
+                    })
                 })
                 .await;
+            let finished_at = Instant::now();
             let _ = cx.update(|cx| {
                 if let Some(view) = view.upgrade() {
                     view.update(cx, |this, cx| {
                         if this.probe_generation != generation {
                             return;
                         }
-                        let map: HashMap<i64, (bool, bool)> = results
-                            .into_iter()
-                            .map(|(id, f, c)| (id, (f, c)))
-                            .collect();
+                        this.probe_cancel = None;
+                        let mut by_id: HashMap<i64, (PathBuf, Option<PathBuf>, bool, bool)> =
+                            HashMap::with_capacity(results.len());
+                        for (id, file_path, cover_path, file_exists, cover_exists) in results {
+                            this.probe_cache.insert(
+                                (file_path.clone(), cover_path.clone()),
+                                file_exists,
+                                cover_exists,
+                                finished_at,
+                            );
+                            by_id.insert(id, (file_path, cover_path, file_exists, cover_exists));
+                        }
                         let mut changed = false;
                         for row in &mut this.rows {
-                            if let Some(&(file_exists, cover_exists)) = map.get(&row.entry.id) {
-                                if row.file_exists != file_exists
-                                    || row.cover_exists != cover_exists
+                            if let Some((file_path, cover_path, file_exists, cover_exists)) =
+                                by_id.get(&row.entry.id)
+                            {
+                                if &row.entry.file_path == file_path
+                                    && &row.entry.cover_path == cover_path
+                                    && (row.file_exists != *file_exists
+                                        || row.cover_exists != *cover_exists)
                                 {
-                                    row.file_exists = file_exists;
-                                    row.cover_exists = cover_exists;
+                                    row.file_exists = *file_exists;
+                                    row.cover_exists = *cover_exists;
                                     changed = true;
                                 }
                             }
@@ -157,16 +261,15 @@ impl HistoryView {
         .detach();
     }
 
-    pub fn reload(&mut self, cx: &mut Context<Self>) {
-        let prev_status: HashMap<(i64, PathBuf, Option<PathBuf>), (bool, bool)> = self
+    pub fn reload(&mut self, force_probe: bool, cx: &mut Context<Self>) {
+        let prev_status: HashMap<(i64, ProbeKey), (bool, bool)> = self
             .rows
             .iter()
             .map(|row| {
                 (
                     (
                         row.entry.id,
-                        row.entry.file_path.clone(),
-                        row.entry.cover_path.clone(),
+                        (row.entry.file_path.clone(), row.entry.cover_path.clone()),
                     ),
                     (row.file_exists, row.cover_exists),
                 )
@@ -174,21 +277,85 @@ impl HistoryView {
             .collect();
         match self.store.history() {
             Ok(entries) => {
+                let mut live_keys = std::collections::HashSet::with_capacity(entries.len());
                 self.rows = entries
                     .into_iter()
                     .map(|entry| {
-                        let key = (
-                            entry.id,
-                            entry.file_path.clone(),
-                            entry.cover_path.clone(),
-                        );
-                        let prev = prev_status.get(&key).copied();
-                        HistoryRow::from_entry(entry, prev)
+                        let key = (entry.file_path.clone(), entry.cover_path.clone());
+                        let cached = self
+                            .probe_cache
+                            .get_any(&key)
+                            .or_else(|| prev_status.get(&(entry.id, key.clone())).copied());
+                        live_keys.insert(key);
+                        HistoryRow::from_entry(entry, cached)
                     })
                     .collect();
-                self.spawn_existence_probe(cx);
+                self.probe_cache.retain_keys(&live_keys);
+                self.spawn_existence_probe(force_probe, cx);
             }
             Err(error) => self.error = Some(format!("读取历史记录失败：{error}")),
+        }
+        cx.notify();
+    }
+
+    pub fn upsert_entry(&mut self, entry: HistoryEntry, force_probe: bool, cx: &mut Context<Self>) {
+        if !force_probe
+            && self.rows.first().is_some_and(|r| {
+                r.entry.id == entry.id
+                    && r.entry.file_path == entry.file_path
+                    && r.entry.cover_path == entry.cover_path
+                    && r.entry.title == entry.title
+                    && r.entry.author == entry.author
+                    && r.entry.last_opened_at == entry.last_opened_at
+            })
+        {
+            return;
+        }
+        let key = (entry.file_path.clone(), entry.cover_path.clone());
+        if force_probe {
+            self.probe_cache.invalidate(&key);
+        }
+        let prev = self.rows.iter().position(|r| r.entry.id == entry.id).map(|idx| {
+            let old = self.rows.remove(idx);
+            let old_key = (old.entry.file_path, old.entry.cover_path);
+            if old_key != key {
+                self.probe_cache.invalidate(&old_key);
+                None
+            } else {
+                Some((old.file_exists, old.cover_exists))
+            }
+        });
+        let cached = if force_probe {
+            None
+        } else {
+            self.probe_cache
+                .get_any(&key)
+                .or_else(|| prev.flatten())
+        };
+        self.rows.insert(0, HistoryRow::from_entry(entry, cached));
+        self.spawn_existence_probe(false, cx);
+        cx.notify();
+    }
+
+    pub fn update_metadata(&mut self, entry: HistoryEntry, cx: &mut Context<Self>) {
+        let Some(row) = self.rows.iter_mut().find(|r| r.entry.id == entry.id) else {
+            return;
+        };
+        let old_key = (row.entry.file_path.clone(), row.entry.cover_path.clone());
+        let new_key = (entry.file_path.clone(), entry.cover_path.clone());
+        let key_changed = old_key != new_key;
+        if key_changed {
+            self.probe_cache.invalidate(&old_key);
+            self.probe_cache.invalidate(&new_key);
+            row.display_path = display_path(&entry.file_path);
+            row.cover_exists = entry.cover_path.is_some();
+        }
+        row.entry.title = entry.title;
+        row.entry.author = entry.author;
+        row.entry.file_path = entry.file_path;
+        row.entry.cover_path = entry.cover_path;
+        if key_changed {
+            self.spawn_existence_probe(false, cx);
         }
         cx.notify();
     }
@@ -225,6 +392,9 @@ impl HistoryView {
     fn open_entry(&mut self, entry: HistoryEntry, cx: &mut Context<Self>) {
         self.error = None;
         cx.notify();
+        if activate_open_book_by_id(entry.id, cx) {
+            return;
+        }
         let path = entry.file_path;
         let app: &mut App = cx;
         app.defer(move |cx| {
@@ -260,12 +430,19 @@ impl HistoryView {
             let _ = cx.update(|cx| {
                 let outcome = prepared.and_then(|(file_hash, parsed)| {
                     let entry = store.relocate_entry_with_hash(id, &path, &file_hash, &parsed)?;
-                    open_reader_for_entry(entry, false, cx)
+                    open_reader_for_entry(entry.clone(), false, cx)?;
+                    Ok(entry)
                 });
                 if let Some(view) = view.upgrade() {
-                    view.update(cx, |this, cx| {
-                        this.error = outcome.err().map(|e| e.to_string());
-                        this.reload(cx);
+                    view.update(cx, |this, cx| match outcome {
+                        Ok(entry) => {
+                            this.error = None;
+                            this.upsert_entry(entry, true, cx);
+                        }
+                        Err(error) => {
+                            this.error = Some(error.to_string());
+                            this.reload(true, cx);
+                        }
                     });
                 }
             });
@@ -278,9 +455,14 @@ impl HistoryView {
             self.error = Some(format!("移出历史失败：{error}"));
         } else {
             self.error = None;
-            cx.global_mut::<AppState>().open_books.remove(&id);
+            cx.global_mut::<AppState>().open_books.remove(id);
+            if let Some(idx) = self.rows.iter().position(|r| r.entry.id == id) {
+                let removed = self.rows.remove(idx);
+                self.probe_cache
+                    .invalidate(&(removed.entry.file_path, removed.entry.cover_path));
+            }
         }
-        self.reload(cx);
+        cx.notify();
     }
 
     fn render_row(&self, row: &HistoryRow, cx: &mut Context<Self>) -> AnyElement {
@@ -757,5 +939,76 @@ impl Render for HistoryView {
                         )
                     }),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ProbeCache, run_probe_batch};
+    use std::{
+        path::PathBuf,
+        sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+        time::{Duration, Instant},
+    };
+
+    #[test]
+    fn probe_cache_respects_ttl_and_invalidates_on_path_or_cover_change() {
+        let mut cache = ProbeCache::new(Duration::from_secs(30));
+        let t0 = Instant::now();
+        let key_a = (
+            PathBuf::from("/books/a.epub"),
+            Some(PathBuf::from("/covers/a.jpg")),
+        );
+        cache.insert(key_a.clone(), true, true, t0);
+
+        // Within 30s TTL: cache hit
+        assert_eq!(
+            cache.get_fresh(&key_a, t0 + Duration::from_secs(29)),
+            Some((true, true))
+        );
+        // After 30s TTL: cache miss
+        assert_eq!(cache.get_fresh(&key_a, t0 + Duration::from_secs(30)), None);
+
+        // File path change (e.g. relocated) or cover path change: immediate miss
+        let moved_file = (
+            PathBuf::from("/books/moved/a.epub"),
+            Some(PathBuf::from("/covers/a.jpg")),
+        );
+        let changed_cover = (
+            PathBuf::from("/books/a.epub"),
+            Some(PathBuf::from("/covers/a-new.jpg")),
+        );
+        assert_eq!(cache.get_fresh(&moved_file, t0 + Duration::from_secs(1)), None);
+        assert_eq!(
+            cache.get_fresh(&changed_cover, t0 + Duration::from_secs(1)),
+            None
+        );
+
+        // Explicit invalidation (e.g. forced probe on relocate)
+        cache.invalidate(&key_a);
+        assert_eq!(cache.get_fresh(&key_a, t0 + Duration::from_secs(1)), None);
+    }
+
+    #[test]
+    fn probe_batch_stops_subsequent_items_when_cancelled() {
+        let cancel = AtomicBool::new(false);
+        let calls = AtomicUsize::new(0);
+        let targets = vec![
+            (1, PathBuf::from("/books/1.epub"), None),
+            (2, PathBuf::from("/books/2.epub"), None),
+            (3, PathBuf::from("/books/3.epub"), None),
+        ];
+
+        let results = run_probe_batch(targets, &cancel, |_, _| {
+            let n = calls.fetch_add(1, Ordering::Relaxed) + 1;
+            if n == 1 {
+                cancel.store(true, Ordering::Relaxed);
+            }
+            (true, false)
+        });
+
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].0, 1);
     }
 }

@@ -730,6 +730,19 @@ mod tests {
         assert_eq!(enriched.author, "Real Author");
         assert!(enriched.cover_path.as_ref().is_some_and(|p| p.exists()));
 
+        // Relocating a moved entry updates its path/hash while keeping progress & annotations.
+        let relocated_path = root.join("folder_b").join("moved-here.epub");
+        let modified_bytes = b"edited-epub-binary-content";
+        fs::write(&relocated_path, modified_bytes).unwrap();
+        let relocated_hash = hash_file(&relocated_path).unwrap();
+        let relocated = store
+            .relocate_entry_with_hash(restored.id, &relocated_path, &relocated_hash, &book)
+            .unwrap();
+        assert_eq!(relocated.id, restored.id);
+        assert_eq!(relocated.file_path, fs::canonicalize(&relocated_path).unwrap());
+        assert_eq!(relocated.cfi.as_deref(), Some(cfi));
+        assert_eq!(relocated.fraction, 0.42);
+
         let _ = fs::remove_dir_all(&root);
     }
 
