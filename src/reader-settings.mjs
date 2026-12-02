@@ -17,11 +17,14 @@ const node = (tag, text, className) => {
 export function createSettingsPanel(root, { defaultsMode, fonts, onPatch }) {
   const controls = new Map()
   let state
+  let group = root
   const title = node('h2', defaultsMode ? '阅读默认' : '阅读设置', 'settings-title')
   const note = node('p', defaultsMode ? '仅影响跟随默认的项目。更改会自动保存。' : '调整仅用于当前书籍，并自动保存。', 'settings-note')
   const message = node('p', '', 'settings-note')
   message.setAttribute('role', 'status')
-  root.replaceChildren(title, note, message)
+  const heading = node('header', '', 'settings-heading')
+  heading.append(title, note, message)
+  root.replaceChildren(heading)
   const status = (key, row) => {
     if (!defaultsMode) {
       const source = node('span', '', 'settings-source')
@@ -42,10 +45,15 @@ export function createSettingsPanel(root, { defaultsMode, fonts, onPatch }) {
     const caption = node('label', label)
     caption.htmlFor = `setting-${key}`
     el.append(caption)
-    root.append(el)
+    group.append(el)
     return el
   }
-  const section = text => root.append(node('h3', text, 'settings-section'))
+  const section = text => {
+    const block = node('section', '', 'settings-block')
+    group = node('div', '', 'settings-group')
+    block.append(node('h3', text, 'settings-section'), group)
+    root.append(block)
+  }
   function select(label, key, options) {
     const el = row(label, key)
     const input = node('select')
@@ -152,7 +160,7 @@ export function createSettingsPanel(root, { defaultsMode, fonts, onPatch }) {
       el.hidden = Boolean(fixed)
     }
     fixedNote.hidden = !next.fixedLayout
-    for (const heading of root.querySelectorAll('.settings-section')) heading.hidden = Boolean(next.fixedLayout && !defaultsMode)
+    for (const block of root.querySelectorAll('.settings-block')) block.hidden = Boolean(next.fixedLayout && !defaultsMode)
     actions.hidden = Boolean(next.fixedLayout && !defaultsMode)
   }
   return { render, error: text => { message.textContent = text }, saved: () => { message.textContent = '' } }
