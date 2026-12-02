@@ -861,13 +861,26 @@ async function runTypographySelfTest(doc) {
     return { font: css.fontFamily, size: css.fontSize, line: css.lineHeight }
   }
   const settle = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+  const textElement = element => element && (doc.createTreeWalker(element,
+    NodeFilter.SHOW_TEXT, { acceptNode: node => node.textContent.trim()
+      ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT }).nextNode()?.parentElement || element)
   try {
     applySettings({ fontFamily: 'original' })
     await settle()
     const original = samples.map(measure)
-    const paragraph = doc.querySelector('p')
-    const heading = doc.querySelector('h1, h2, h3')
-    const bookOriginal = { paragraph: paragraph && measure(paragraph), heading: heading && measure(heading) }
+    const paragraph = textElement(doc.querySelector('p'))
+    const headingContainer = doc.querySelector('h1, h2, h3')
+    const heading = textElement(headingContainer)
+    const styledText = [...doc.querySelectorAll('p [style*="font-family"]')]
+      .filter(element => element.textContent.trim()
+        && !element.closest('small, sub, sup, code, pre, svg, math, [role="doc-noteref"]'))
+      .slice(0, 64)
+    const snapshot = () => ({ paragraph: paragraph && measure(paragraph), heading: heading && measure(heading),
+      styledText: [...new Map(styledText.map(element => {
+        const value = measure(element)
+        return [JSON.stringify(value), value]
+      })).values()] })
+    const bookOriginal = snapshot()
     if (original[0].font === original[1].font || original[0].size === original[1].size)
       throw new Error('原版模式未保留混合字体探针')
 
@@ -880,18 +893,19 @@ async function runTypographySelfTest(doc) {
         applySettings({ fontFamily, fontSize })
         await settle()
         const base = measure(doc.body)
-        for (const sample of [...samples, ...(paragraph ? [paragraph] : [])]) {
+        for (const sample of [...samples, ...styledText, ...(paragraph ? [paragraph] : [])]) {
           const actual = measure(sample)
           if (actual.font !== base.font || actual.size !== `${fontSize}px`)
             throw new Error(`字体覆盖失败：${fontFamily} ${JSON.stringify(actual)}`)
         }
         if (heading) {
-          const expected = { H1: 2, H2: 1.5, H3: 1.25 }[heading.tagName.toUpperCase()]
+          const expected = { H1: 2, H2: 1.5, H3: 1.25 }[headingContainer.tagName.toUpperCase()]
           if (parseFloat(measure(heading).size) !== fontSize * expected)
             throw new Error('标题层级未保留')
         }
         report('self-test-typography', {
           fontFamily, fontSize, paragraph: paragraph && measure(paragraph), heading: heading && measure(heading),
+          styledTextCount: styledText.length,
         })
       }
     }
@@ -899,8 +913,7 @@ async function runTypographySelfTest(doc) {
     await settle()
     if (JSON.stringify(samples.map(measure)) !== JSON.stringify(original))
       throw new Error('原版混合字体未恢复')
-    if (JSON.stringify({ paragraph: paragraph && measure(paragraph), heading: heading && measure(heading) })
-        !== JSON.stringify(bookOriginal)) throw new Error('书籍原版排版未恢复')
+    if (JSON.stringify(snapshot()) !== JSON.stringify(bookOriginal)) throw new Error('书籍原版排版未恢复')
     report('self-test-typography-original', { ...bookOriginal, mixedFonts: original, restored: true })
   } finally {
     probe.remove()
