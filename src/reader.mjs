@@ -554,11 +554,9 @@ async function highlightSelection(color = '#FFE066') {
 
 function getActiveColumns() {
   if (settings.spread === 'none') return 1
-  const width = reader.clientWidth || window.innerWidth
-  if (settings.spread === 'double') return width >= 800 ? 2 : 1
-  const size = settings.textSize?.mode === 'absolute' ? settings.textSize.value : 20 * (settings.textSize?.value || 100) / 100
-  return width >= 2 * (28 * size) + 160 ? 2 : 1
+  return (reader.clientWidth || window.innerWidth) >= 800 ? 2 : 1
 }
+
 function getPageGap() { return (reader.clientWidth || window.innerWidth) < 800 ? 32 : 80 }
 
 function getMinContentWidth() {
@@ -645,7 +643,7 @@ function applySettings(next) {
     view.renderer.setStyles?.('')
     const columns = getActiveColumns()
     const viewport = reader.clientWidth || window.innerWidth
-    const width = settings.spread === 'double' && columns === 2 ? Math.min(settings.contentWidth, (viewport - getPageGap()) / 2) : settings.contentWidth
+    const width = settings.spread !== 'none' && columns === 2 ? Math.min(settings.contentWidth, (viewport - getPageGap()) / 2) : settings.contentWidth
     const nextWidth = `${Math.round(width)}px`
     if (nextWidth !== appliedRendererState.maxInlineSize) {
       appliedRendererState.maxInlineSize = nextWidth

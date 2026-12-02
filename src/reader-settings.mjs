@@ -1,11 +1,15 @@
 export const factorySettings = Object.freeze({
   fontFamily: 'original', textSize: { mode: 'scale', value: 100 },
   lineHeight: 'original', letterSpacing: 'original', paragraphSpacing: 'original',
-  pageColors: 'theme', contentWidth: 760, verticalMargin: 26, spread: 'auto', theme: 'light',
+  pageColors: 'theme', contentWidth: 760, verticalMargin: 26, spread: 'double', theme: 'light',
 })
 export const publisherPatch = Object.freeze({ fontFamily: 'original', textSize: { mode: 'scale', value: 100 },
   lineHeight: 'original', letterSpacing: 'original', paragraphSpacing: 'original', pageColors: 'original' })
-export const resolveSettings = (defaults, overrides) => ({ ...defaults, ...overrides })
+export const resolveSettings = (defaults, overrides) => {
+  const settings = { ...defaults, ...overrides }
+  if (settings.spread === 'auto') settings.spread = 'double'
+  return settings
+}
 
 const node = (tag, text, className) => {
   const el = document.createElement(tag)
@@ -167,11 +171,10 @@ export function createSettingsPanel(root, { defaultsMode, fonts, onPatch, onThem
   layout.setAttribute('role', 'group')
   layout.setAttribute('aria-label', '页面布局')
   const layouts = [['none', '单页', '<rect x="4" y="2" width="8" height="12" rx="1"/>'],
-    ['double', '双页', '<rect x="1" y="2" width="14" height="12" rx="1"/><path d="M8 2v12"/>'],
-    ['auto', '自动', '<rect x="1" y="3" width="14" height="10" rx="1"/><path d="m6 6-2 2 2 2m4-4 2 2-2 2"/>']]
+    ['double', '双页', '<rect x="1" y="2" width="14" height="12" rx="1"/><path d="M8 2v12"/>']]
   for (const [value, label, path] of layouts) {
     const button = node('button')
-    button.type = 'button'; button.dataset.value = value; button.title = label
+    button.type = 'button'; button.dataset.value = value; button.title = value === 'double' ? '双页（窗口较窄时显示单页）' : label
     button.setAttribute('aria-label', label)
     button.innerHTML = `<svg viewBox="0 0 16 16" aria-hidden="true">${path}</svg>`
     button.append(document.createTextNode(label))
@@ -181,7 +184,7 @@ export function createSettingsPanel(root, { defaultsMode, fonts, onPatch, onThem
   layoutRow.append(layout)
   const layoutStatus = status('spread', layoutRow)
   controls.set('spread', (value, inherited) => {
-    for (const button of layout.children) button.setAttribute('aria-pressed', String(button.dataset.value === value))
+    for (const button of layout.children) button.setAttribute('aria-pressed', String(button.dataset.value === (value === 'auto' ? 'double' : value)))
     layoutStatus(value, inherited)
   })
   section('阅读主题')

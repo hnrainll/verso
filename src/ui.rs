@@ -56,21 +56,26 @@ pub fn init(cx: &mut App) {
     theme.colors.muted_foreground = rgb(MUTED).into();
     theme.colors.ring = rgb(MUTED).into();
     theme.tokens.accent = Hsla::from(rgb(SELECTED)).into();
+    theme.colors.primary = rgb(ACTION).into();
+    theme.colors.primary_foreground = rgb(BACKGROUND).into();
+    theme.colors.primary_hover = rgb(TEXT).into();
+    theme.colors.primary_active = rgb(TEXT).into();
+    theme.colors.button_primary = rgb(ACTION).into();
+    theme.colors.button_primary_foreground = rgb(BACKGROUND).into();
+    theme.colors.button_primary_hover = rgb(TEXT).into();
+    theme.colors.button_primary_active = rgb(TEXT).into();
+    theme.tokens.button_primary = Hsla::from(rgb(ACTION)).into();
+    theme.tokens.button_primary_hover = Hsla::from(rgb(TEXT)).into();
+    theme.tokens.button_primary_active = Hsla::from(rgb(TEXT)).into();
     Theme::sync_base(cx);
 }
 
-pub fn button(id: impl Into<ElementId>, label: &str, cx: &App) -> Button {
+pub fn button(id: impl Into<ElementId>, label: &str, _cx: &App) -> Button {
     Button::new(id)
         .label(label.to_owned())
         .h(px(CONTROL))
         .rounded(px(RADIUS))
-        .custom(
-            ButtonCustomVariant::new(cx)
-                .color(rgb(ACTION).into())
-                .foreground(rgb(BACKGROUND).into())
-                .hover(rgb(TEXT).into())
-                .active(rgb(MUTED).into()),
-        )
+        .primary()
 }
 
 pub fn icon_button(id: impl Into<ElementId>, icon: IconName, tooltip: &str, cx: &App) -> Button {

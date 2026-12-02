@@ -34,6 +34,10 @@ test('production UI fits Aa controls, preserves canvas on immersion, and keeps d
         },onTheme:value=>{theme=value;render()}});
         render();
         check(root.getBoundingClientRect().width===360,'popover width');
+        check(factorySettings.spread==='double','double-page default');
+        check(root.querySelector('[data-key="spread"] [data-value="double"]').getAttribute('aria-pressed')==='true','double-page selected initially');
+        check(resolveSettings({...factorySettings,spread:'auto'},{}).spread==='double','legacy auto layout');
+        check(resolveSettings(factorySettings,{spread:'none'}).spread==='none','single-page override preserved');
         check(getComputedStyle(root).backdropFilter==='none','no backdrop blur');
         const size=document.getElementById('setting-textSize');
         check(size.getBoundingClientRect().width>=24,'size field is visible');
@@ -46,7 +50,7 @@ test('production UI fits Aa controls, preserves canvas on immersion, and keeps d
         check(root.querySelectorAll('.settings-theme').length===4,'theme previews');
         root.querySelector('.preview-dark').click();
         check(theme==='dark'&&!Object.hasOwn(overrides,'theme'),'theme is global');
-        check(document.getElementById('setting-spread').querySelectorAll('button').length===3,'layout choices retained');
+        check(document.getElementById('setting-spread').querySelectorAll('button').length===2,'only single and double layouts');
         root.querySelector('[data-value="double"]').click();
         check(overrides.spread==='double','explicit double layout');
         const advanced=root.querySelector('details');

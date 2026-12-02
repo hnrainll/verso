@@ -8,7 +8,7 @@ impl ReadingPreferences {
     pub fn factory() -> Value {
         json!({"fontFamily":"original", "textSize":{"mode":"scale","value":100},
             "lineHeight":"original", "letterSpacing":"original", "paragraphSpacing":"original",
-            "pageColors":"theme", "contentWidth":760, "verticalMargin":26, "spread":"auto", "theme":"light"})
+            "pageColors":"theme", "contentWidth":760, "verticalMargin":26, "spread":"double", "theme":"light"})
     }
 
     fn valid(key: &str, value: &Value, defaults: bool) -> bool {
@@ -43,12 +43,20 @@ impl ReadingPreferences {
         }
     }
 
+    fn normalize(key: &str, value: &Value) -> Value {
+        if key == "spread" && value == "auto" {
+            json!("double")
+        } else {
+            value.clone()
+        }
+    }
+
     fn sanitize(value: &Value, defaults: bool) -> Value {
         let mut result = serde_json::Map::new();
         if let Some(map) = value.as_object() {
             for (key, value) in map {
                 if Self::valid(key, value, defaults) {
-                    result.insert(key.clone(), value.clone());
+                    result.insert(key.clone(), Self::normalize(key, value));
                 }
             }
         }
@@ -112,7 +120,7 @@ impl ReadingPreferences {
                 if book_id.is_some() && value.is_null() {
                     values.as_object_mut().unwrap().remove(key);
                 } else if Self::valid(key, value, book_id.is_none()) {
-                    values[key] = value.clone();
+                    values[key] = Self::normalize(key, value);
                 }
             }
         }
@@ -202,9 +210,15 @@ impl ReaderSettings {
                 .unwrap_or_else(|| "light".to_owned()),
             spread: all
                 .get("spread")
-                .filter(|spread| matches!(spread.as_str(), "auto" | "none"))
-                .cloned()
-                .unwrap_or_else(|| "auto".to_owned()),
+                .filter(|spread| matches!(spread.as_str(), "auto" | "none" | "double"))
+                .map(|spread| {
+                    if spread == "auto" {
+                        "double".to_owned()
+                    } else {
+                        spread.clone()
+                    }
+                })
+                .unwrap_or_else(|| "double".to_owned()),
         }
     }
 }
@@ -213,6 +227,45 @@ impl ReaderSettings {
 mod preference_tests {
     use super::*;
     use crate::book::BookMeta;
+
+    #[test]
+    fn double_page_default_normalizes_legacy_auto_and_preserves_single_page() {
+        let root = std::env::temp_dir().join(format!("verso-layout-{}", uuid::Uuid::new_v4()));
+        let store = Store::open_in(root.clone()).unwrap();
+        assert_eq!(ReadingPreferences::defaults(&store)["spread"], "double");
+        store.save_setting("spread", "none").unwrap();
+        assert_eq!(ReadingPreferences::defaults(&store)["spread"], "none");
+        store.save_setting("spread", "auto").unwrap();
+        assert_eq!(ReadingPreferences::defaults(&store)["spread"], "double");
+        store
+            .save_setting("reading_defaults_v2", r#"{"spread":"auto"}"#)
+            .unwrap();
+        assert_eq!(ReadingPreferences::defaults(&store)["spread"], "double");
+        let path = root.join("book.epub");
+        std::fs::write(&path, b"layout book").unwrap();
+        let book = BookMeta {
+            title: "Book".into(),
+            author: String::new(),
+            cover: None,
+        };
+        let entry = store.record_open(&path, b"layout book", &book).unwrap();
+        store
+            .save_book_settings(entry.id, r#"{"spread":"auto"}"#)
+            .unwrap();
+        assert_eq!(
+            ReadingPreferences::snapshot(&store, entry.id).unwrap()["effective"]["spread"],
+            "double"
+        );
+        ReadingPreferences::save_patch(&store, Some(entry.id), &json!({"spread":"none"})).unwrap();
+        ReadingPreferences::save_patch(&store, None, &json!({"spread":"double"})).unwrap();
+        assert_eq!(
+            ReadingPreferences::snapshot(&store, entry.id).unwrap()["effective"]["spread"],
+            "none"
+        );
+        assert_eq!(ReadingPreferences::defaults(&store)["spread"], "double");
+        drop(store);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn defaults_overrides_publisher_choice_and_reopen_are_independent() {
