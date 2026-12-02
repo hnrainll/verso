@@ -465,7 +465,7 @@ impl ReaderWindow {
                 theme: initial_theme,
                 book_id,
                 book_title,
-                chrome_visible: true,
+                chrome_visible: false,
                 _server: server,
             }
         })
@@ -516,22 +516,28 @@ impl Render for ReaderWindow {
             })
             .child(
                 h_flex()
+                    .id("native-reading-toolbar")
                     .h(px(ui::TOOLBAR))
                     .w_full()
                     .flex_shrink_0()
                     .items_center()
                     .px(px(12.))
-                    .bg(rgb(ui::BACKGROUND))
-                    .border_b_1()
-                    .border_color(rgb(ui::BORDER))
-                    .on_mouse_move(cx.listener(|this, _, _, cx| {
-                        if !this.chrome_visible {
+                    .bg(if self.chrome_visible || self.book_id == 0 {
+                        rgb(ui::BACKGROUND)
+                    } else {
+                        bg
+                    })
+                    .when(self.chrome_visible || self.book_id == 0, |bar| {
+                        bar.border_b_1().border_color(rgb(ui::BORDER))
+                    })
+                    .on_hover(cx.listener(|this, hovered, _, cx| {
+                        if *hovered {
                             this.send("show-chrome", cx);
                         }
                     }))
                     .child(
                         h_flex()
-                            .w(px(120.))
+                            .w(px(168.))
                             .h_full()
                             .flex_shrink_0()
                             .items_center()
@@ -552,6 +558,12 @@ impl Render for ReaderWindow {
                                         cx,
                                     )
                                     .on_click(|_, _, cx| cx.defer(open_or_focus_history_window)),
+                                )
+                                .child(
+                                    ui::icon_button("toc", IconName::ListTree, "目录（⇧⌘T）", cx)
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| this.send("toc", cx)),
+                                        ),
                                 )
                             }),
                     )
@@ -594,7 +606,7 @@ impl Render for ReaderWindow {
                     )
                     .child(
                         h_flex()
-                            .w(px(120.))
+                            .w(px(168.))
                             .h_full()
                             .flex_shrink_0()
                             .items_center()
@@ -608,6 +620,37 @@ impl Render for ReaderWindow {
                                         cx,
                                     )
                                     .on_click(|_, _, cx| prompt_open_books(cx)),
+                                )
+                                .child(
+                                    ui::icon_button(
+                                        "notes",
+                                        IconName::NotebookPen,
+                                        "高亮与笔记（⇧⌘N）",
+                                        cx,
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| this.send("notes", cx))),
+                                )
+                                .child(
+                                    ui::icon_button(
+                                        "appearance",
+                                        IconName::Type,
+                                        "阅读外观（⇧⌘A）",
+                                        cx,
+                                    )
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.send("appearance", cx)),
+                                    ),
+                                )
+                                .child(
+                                    ui::icon_button(
+                                        "immersive",
+                                        IconName::Minimize2,
+                                        "沉浸阅读（Esc）",
+                                        cx,
+                                    )
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.send("hide-chrome", cx)),
+                                    ),
                                 )
                             }),
                     ),

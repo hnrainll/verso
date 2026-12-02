@@ -1,8 +1,8 @@
-// Only explicit immersion permits automatic hiding. Opening a tool pins the UI.
+// Reading starts unobstructed. Edge reveals are temporary; opening a tool pins the UI.
 export function createReaderChrome({ onChange, isBusy = () => false, delay = 700,
   schedule = setTimeout, cancel = clearTimeout }) {
   let visible = false
-  let immersive = false
+  let immersive = true
   let pending = null
   let generation = 0
   const cancelHide = () => { generation++; if (pending !== null) cancel(pending); pending = null }

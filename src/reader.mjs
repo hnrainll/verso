@@ -169,7 +169,8 @@ const readerChrome = createReaderChrome({
   isBusy: () => Boolean(panelKind || appearancePopover.classList.contains('open')
     || selectionTools.classList.contains('open') || scrubbing),
 })
-document.getElementById('reading-toolbar').addEventListener('focusin', () => pinChrome())
+for (const toolbar of document.querySelectorAll('#reading-toolbar, #progress-controls'))
+  toolbar.addEventListener('focusin', () => pinChrome())
 function setChromeVisible(visible) { if (visible) readerChrome.show(); else readerChrome.hide() }
 function pinChrome() { readerChrome.show({ pin: true }) }
 function toggleChrome() { readerChrome.toggle() }
@@ -871,6 +872,7 @@ async function runSelfTest() {
     const cfiBefore = view.lastLocation?.cfi
     setChromeVisible(false)
     await settleSelfTestLayout()
+    if (getComputedStyle(document.getElementById('reading-status')).visibility !== 'hidden') throw new Error('沉浸时进度栏应与工具栏一起隐藏')
     setChromeVisible(true)
     await settleSelfTestLayout()
     if (JSON.stringify(reader.getBoundingClientRect().toJSON()) !== canvasBefore || view.lastLocation?.cfi !== cfiBefore)
@@ -1032,7 +1034,7 @@ async function open(file, session = null) {
   bookTitleEl.textContent = displayTitle
   document.title = displayTitle
   bookTitleEl.title = displayTitle
-  setChromeVisible(true)
+  setChromeVisible(false)
   closePanel()
   closeAppearance()
   hideSelectionTools()

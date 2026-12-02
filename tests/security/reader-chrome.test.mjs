@@ -81,3 +81,14 @@ test('a click to show the toolbar exits immersion and subsequent pointer movemen
   tick()
   assert.equal(chrome.visible, true)
 })
+
+test('reading starts clean and edge reveals hide again together', () => {
+  const { chrome, changes, tick } = harness()
+  assert.equal(chrome.visible, false)
+  chrome.pointer(true)
+  assert.equal(chrome.visible, true)
+  chrome.pointer(false)
+  tick()
+  assert.equal(chrome.visible, false)
+  assert.deepEqual(changes, [true, false])
+})
