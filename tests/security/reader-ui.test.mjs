@@ -58,6 +58,7 @@ test('production UI fits Aa controls, preserves canvas on immersion, and keeps d
         advanced.open=true;
         check(document.getElementById('setting-contentWidth').getBoundingClientRect().width>0,'advanced values visible');
         const canvas=document.getElementById('reader');const before=JSON.stringify(canvas.getBoundingClientRect().toJSON());
+        check(canvas.getBoundingClientRect().top===innerHeight-canvas.getBoundingClientRect().bottom,'equal reserved top and bottom margins');
         const toolbar=document.getElementById('progress-controls');
         const topToolbar=document.getElementById('reading-toolbar');
         const status=document.getElementById('reading-status');
@@ -76,6 +77,7 @@ test('production UI fits Aa controls, preserves canvas on immersion, and keeps d
         check(JSON.stringify(status.getBoundingClientRect().toJSON())===statusBefore,'status position remains stable');
         document.body.classList.add('native-toolbar');
         check(canvas.getBoundingClientRect().top===0,'native toolbar does not duplicate web toolbar');
+        check(innerHeight-canvas.getBoundingClientRect().bottom===50,'footer matches the external native toolbar height');
         check(getComputedStyle(document.querySelector('.topbar')).display==='none','duplicate toolbar hidden');
         document.body.classList.add('preferences-mode');
         panel=createSettingsPanel(root,{defaultsMode:true,fonts:[],onPatch:()=>{}});

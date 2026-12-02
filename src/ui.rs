@@ -41,8 +41,8 @@ pub const BODY: f32 = 13.;
 pub const SMALL: f32 = 12.;
 pub const CONTROL: f32 = 32.;
 pub const TOOLBAR: f32 = 50.;
-pub const READING_TOOLBAR: f32 = 44.;
-pub const STATUS_BAR: f32 = 28.;
+pub const READING_TOOLBAR: f32 = 32.;
+pub const STATUS_BAR: f32 = 18.;
 pub const RADIUS: f32 = 8.;
 
 // Standard macOS window buttons are 14 logical pixels tall. Their inset must
