@@ -112,14 +112,13 @@ fn refresh_reading_preferences(cx: &mut App) {
 }
 
 fn open_preferences(cx: &mut App) {
-    if let Some(handle) = cx.global::<AppState>().preferences_window {
-        if cx.windows().contains(&handle)
-            && handle
-                .update(cx, |_, window, _| window.activate_window())
-                .is_ok()
-        {
-            return;
-        }
+    if let Some(handle) = cx.global::<AppState>().preferences_window
+        && cx.windows().contains(&handle)
+        && handle
+            .update(cx, |_, window, _| window.activate_window())
+            .is_ok()
+    {
+        return;
     }
     let store = cx.global::<AppState>().store.clone();
     let defaults = ReadingPreferences::defaults(&store);
@@ -427,7 +426,7 @@ fn open_book_paths(paths: Vec<PathBuf>, self_test: bool, cx: &mut App) {
                 })
                 .await;
 
-            let _ = cx.update(|cx| {
+            cx.update(|cx| {
                 cx.global_mut::<AppState>().opening_paths.remove(&dedup_key);
                 let outcome = prepared.and_then(|(file_hash, parsed)| {
                     let store = cx.global::<AppState>().store.clone();
@@ -441,7 +440,7 @@ fn open_book_paths(paths: Vec<PathBuf>, self_test: bool, cx: &mut App) {
             });
         }
         if !errors.is_empty() {
-            let _ = cx.update(|cx| show_book_errors(errors, cx));
+            cx.update(|cx| show_book_errors(errors, cx));
         }
     })
     .detach();
@@ -456,7 +455,7 @@ fn prompt_open_books(cx: &mut App) {
     });
     cx.spawn(async move |cx| {
         if let Ok(Ok(Some(paths))) = result.await {
-            let _ = cx.update(|cx| open_book_paths(paths, false, cx));
+            cx.update(|cx| open_book_paths(paths, false, cx));
         }
     })
     .detach();
@@ -544,7 +543,7 @@ fn main() {
         }
         if let Some(app) = url_app.borrow().clone() {
             app.spawn(async move |cx| {
-                let _ = cx.update(|cx| open_book_paths(paths, false, cx));
+                cx.update(|cx| open_book_paths(paths, false, cx));
             })
             .detach();
         } else {

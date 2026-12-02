@@ -38,9 +38,9 @@
 
 - `make check`、`cargo build --offline`：通过。
 - `make test`：32 项 Node／浏览器测试、24 项 Rust 测试通过，无失败、无跳过。
-- `make lint`／`cargo clippy --all-targets`：执行成功；当前仓库仍报告 33 条风格告警，主要为可合并的 if、unit let 绑定等，不属于编译错误；本次不进行全仓库无关清理。
+- `make lint`／`cargo clippy --all-targets`：执行成功；UI 重构验收时报告 33 条风格告警，主要为可合并的 if、unit let 绑定等，不属于编译错误；本次不进行全仓库无关清理。
 - 改动 Rust 文件的 rustfmt 检查、三个阅读器模块的 Node 语法检查、`git diff --check`：通过。
-- 全仓库 `cargo fmt -- --check` 仍不通过：差异位于未修改的 `book.rs`、`epub.rs`、`store.rs`、`thumbnail.rs`。为遵守解析与存储逻辑不变的范围，本次不格式化这些文件。
+- UI 重构验收时，全仓库 `cargo fmt -- --check` 未通过：差异位于未修改的 `book.rs`、`epub.rs`、`store.rs`、`thumbnail.rs`。为遵守解析与存储逻辑不变的范围，本次不格式化这些文件。
 - 实际启动原生最近阅读窗口，以及隔离目录中的 `hello.epub`、`hi.epub`。两本 EPUB 的 WKWebView 字体／字号比例、恢复原书、高亮创建改色删除均通过；新增检查确认沉浸切换时画布与 CFI 均不变，全局默认保存与多窗口广播也通过。
 - 通过同一应用资源服务获取真实 `hi.epub` 的网页截图，对照正文、目录、Aa、窄窗口与全局设置。1440px 页面中 Aa 宽 360px，720px 页面自动单页，无横向溢出。截图位于 `/private/tmp/verso-ui-review/`，不混入产品资产。
 
@@ -50,3 +50,9 @@
 - 窄窗口的侧栏采用覆盖显示；较宽窗口侧栏停靠，避免正文被遮挡。侧栏开关可触发引擎正常重排，工具栏显隐不触发重排。
 - 原生窗口可启动，但系统 `screencapture -l` 返回 `could not create image from window`，无法提供真实 GPUI 窗口截图。提供的图片是浏览器访问实际 WebView 资源与真实书籍的截图，不冒充原生交通灯合并栏或最近阅读截图。原生最近阅读的视觉细节、菜单和屏幕阅读器仍需在允许截图／辅助功能访问的环境中人工复核。
 - 未引入新业务页面、阅读引擎、解析器或第三方 UI 框架；不修改书籍文件，不改 SQLite 数据结构，不迁移或重置用户偏好。
+
+## 后续代码质量清理
+
+已逐项修复上述 33 条 Clippy 告警，未使用 allow 屏蔽检查；同时统一全仓库 Rust 格式。改动仅涉及等价条件合并、删除 unit 返回值的多余绑定、迭代写法及格式化，不改变解析、存储和阅读行为。
+
+当前验证：`cargo clippy --all-targets --offline -- -D warnings` 零告警通过，`cargo fmt -- --check`、`make check` 通过；`make test` 共 57 项通过（含后续增加的原生图标资源检查），无失败、无跳过。前面的告警与格式差异记录为 UI 重构当时的历史状态。

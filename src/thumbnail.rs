@@ -52,11 +52,7 @@ mod imp {
             value_callbacks: *const c_void,
         ) -> CFDictionaryRef;
         fn CFDictionaryGetValue(the_dict: CFDictionaryRef, key: CFTypeRef) -> CFTypeRef;
-        fn CFNumberGetValue(
-            number: CFNumberRef,
-            the_type: isize,
-            value_ptr: *mut c_void,
-        ) -> u8;
+        fn CFNumberGetValue(number: CFNumberRef, the_type: isize, value_ptr: *mut c_void) -> u8;
     }
 
     #[link(name = "ImageIO", kind = "framework")]
@@ -197,7 +193,11 @@ mod imp {
             ))?;
 
             let out_data = CfOwned::new(CFDataCreateMutable(std::ptr::null(), 0).cast_const())?;
-            let uti_bytes: &[u8] = if is_png { b"public.png" } else { b"public.jpeg" };
+            let uti_bytes: &[u8] = if is_png {
+                b"public.png"
+            } else {
+                b"public.jpeg"
+            };
             let uti = CfOwned::new(CFStringCreateWithBytes(
                 std::ptr::null(),
                 uti_bytes.as_ptr(),

@@ -171,7 +171,7 @@ impl ReaderWindow {
                                 let weak = weak_self.clone();
                                 let app = async_app.clone();
                                 app.spawn(async move |cx| {
-                                    let _ = cx.update(|cx| {
+                                    cx.update(|cx| {
                                         if let Some(view) = weak.upgrade() {
                                             view.update(cx, |this, cx| {
                                                 this.chrome_visible = visible;
@@ -189,7 +189,7 @@ impl ReaderWindow {
                             Some("open-file") => {
                                 let app = async_app.clone();
                                 app.spawn(async move |cx| {
-                                    let _ = cx.update(prompt_open_books);
+                                    cx.update(prompt_open_books);
                                 })
                                 .detach();
                                 return;
@@ -197,7 +197,7 @@ impl ReaderWindow {
                             Some("show-history") => {
                                 let app = async_app.clone();
                                 app.spawn(async move |cx| {
-                                    let _ = cx.update(open_or_focus_history_window);
+                                    cx.update(open_or_focus_history_window);
                                 })
                                 .detach();
                                 return;
@@ -205,7 +205,7 @@ impl ReaderWindow {
                             Some("show-preferences") => {
                                 let app = async_app.clone();
                                 app.spawn(async move |cx| {
-                                    let _ = cx.update(crate::open_preferences);
+                                    cx.update(crate::open_preferences);
                                 })
                                 .detach();
                                 return;
@@ -213,7 +213,7 @@ impl ReaderWindow {
                             Some("self-test-complete") => {
                                 let app = async_app.clone();
                                 app.spawn(async move |cx| {
-                                    let _ = cx.update(|cx| {
+                                    cx.update(|cx| {
                                         let state = cx.global_mut::<AppState>();
                                         let completed = state.pending_self_tests.remove(&book_id);
                                         if completed
@@ -231,7 +231,7 @@ impl ReaderWindow {
                             Some("window-double-click") => {
                                 let app = async_app.clone();
                                 app.spawn(async move |cx| {
-                                    let _ = cx.update(|cx| {
+                                    cx.update(|cx| {
                                         let _ = window_handle.update(cx, |_, window, _| {
                                             window.titlebar_double_click()
                                         });
@@ -253,20 +253,20 @@ impl ReaderWindow {
                                 let error = result.as_ref().err().map(ToString::to_string);
                                 let weak = weak_self.clone();
                                 app.spawn(async move |cx| {
-                                    let _ = cx.update(|cx| {
+                                    cx.update(|cx| {
                                         crate::refresh_reading_preferences(cx);
-                                        if let Some(error) = error {
-                                            if let Some(entity) = weak.upgrade() {
-                                                entity.update(cx, |this, cx| {
-                                                    let script = format!(
-                                                        "window.readingSettingsError?.({})",
-                                                        serde_json::json!(error)
-                                                    );
-                                                    this.webview.update(cx, |view, _| {
-                                                        let _ = view.raw().evaluate_script(&script);
-                                                    });
+                                        if let Some(error) = error
+                                            && let Some(entity) = weak.upgrade()
+                                        {
+                                            entity.update(cx, |this, cx| {
+                                                let script = format!(
+                                                    "window.readingSettingsError?.({})",
+                                                    serde_json::json!(error)
+                                                );
+                                                this.webview.update(cx, |view, _| {
+                                                    let _ = view.raw().evaluate_script(&script);
                                                 });
-                                            }
+                                            });
                                         }
                                     });
                                 })
@@ -284,7 +284,7 @@ impl ReaderWindow {
                                 );
                                 let app = async_app.clone();
                                 app.spawn(async move |cx| {
-                                    let _ = cx.update(crate::refresh_reading_preferences);
+                                    cx.update(crate::refresh_reading_preferences);
                                 })
                                 .detach();
                                 result
@@ -293,7 +293,7 @@ impl ReaderWindow {
                                 let app = async_app.clone();
                                 let weak = weak_self.clone();
                                 app.spawn(async move |cx| {
-                                    let _ = cx.update(|cx| {
+                                    cx.update(|cx| {
                                         if let Some(entity) = weak.upgrade() {
                                             entity.update(cx, |this, cx| {
                                                 this.refresh_preferences(cx)
@@ -394,7 +394,7 @@ impl ReaderWindow {
                                                 )
                                             })
                                             .await;
-                                        let _ = cx.update(|cx| {
+                                        cx.update(|cx| {
                                             let store = cx.global::<AppState>().store.clone();
                                             match store.update_metadata_prepared(
                                                 book_id,
@@ -439,7 +439,7 @@ impl ReaderWindow {
                         } else if should_refresh_history {
                             let app = async_app.clone();
                             app.spawn(async move |cx| {
-                                let _ = cx.update(|cx| {
+                                cx.update(|cx| {
                                     let store = cx.global::<AppState>().store.clone();
                                     if let Ok(Some(updated)) = store.get_entry(book_id) {
                                         update_history_metadata(updated, cx);
@@ -450,7 +450,7 @@ impl ReaderWindow {
                         } else if let Some((fraction, chapter)) = progress_update {
                             let app = async_app.clone();
                             app.spawn(async move |cx| {
-                                let _ = cx.update(|cx| {
+                                cx.update(|cx| {
                                     update_history_progress(book_id, fraction, chapter, cx);
                                 });
                             })

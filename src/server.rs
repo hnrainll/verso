@@ -367,17 +367,17 @@ fn shared_server() -> &'static SharedServer {
                             Err(_) => break,
                         }
                     };
-                    if let Err(error) = serve(stream, &worker_host, &worker_books) {
-                        if !matches!(
+                    if let Err(error) = serve(stream, &worker_host, &worker_books)
+                        && !matches!(
                             error.kind(),
                             std::io::ErrorKind::BrokenPipe
                                 | std::io::ErrorKind::ConnectionReset
                                 | std::io::ErrorKind::UnexpectedEof
                                 | std::io::ErrorKind::TimedOut
                                 | std::io::ErrorKind::WouldBlock
-                        ) {
-                            eprintln!("资源请求失败：{error}");
-                        }
+                        )
+                    {
+                        eprintln!("资源请求失败：{error}");
                     }
                 }
             });

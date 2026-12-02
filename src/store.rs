@@ -201,7 +201,11 @@ impl Store {
 
     pub fn get_entry(&self, id: i64) -> Result<Option<HistoryEntry>> {
         self.conn
-            .query_row(&format!("{HISTORY_SELECT} WHERE id=?1"), [id], map_history_row)
+            .query_row(
+                &format!("{HISTORY_SELECT} WHERE id=?1"),
+                [id],
+                map_history_row,
+            )
             .optional()
             .map_err(Into::into)
     }
@@ -272,11 +276,12 @@ impl Store {
                 Some(path) if path.exists() => Some(path),
                 _ => self.save_cover_cache(file_hash, book.cover.as_deref(), true)?,
             };
-            let title = if book.author.is_empty() && book.cover.is_none() && !existing.title.is_empty() {
-                &existing.title
-            } else {
-                &book.title
-            };
+            let title =
+                if book.author.is_empty() && book.cover.is_none() && !existing.title.is_empty() {
+                    &existing.title
+                } else {
+                    &book.title
+                };
             let author = if book.author.is_empty() {
                 &existing.author
             } else {
@@ -292,7 +297,9 @@ impl Store {
                     canonical_str,
                     title,
                     author,
-                    cover_path.as_ref().map(|p| p.to_string_lossy().into_owned()),
+                    cover_path
+                        .as_ref()
+                        .map(|p| p.to_string_lossy().into_owned()),
                 ],
             )?;
             return self
@@ -329,7 +336,9 @@ impl Store {
                     existing.id,
                     file_hash,
                     author,
-                    cover_path.as_ref().map(|p| p.to_string_lossy().into_owned()),
+                    cover_path
+                        .as_ref()
+                        .map(|p| p.to_string_lossy().into_owned()),
                 ],
             )?;
             return self
@@ -346,7 +355,9 @@ impl Store {
                 canonical_str,
                 book.title,
                 book.author,
-                cover_path.as_ref().map(|p| p.to_string_lossy().into_owned()),
+                cover_path
+                    .as_ref()
+                    .map(|p| p.to_string_lossy().into_owned()),
             ],
         )?;
         let id = self.conn.last_insert_rowid();
@@ -373,10 +384,9 @@ impl Store {
                 map_history_row,
             )
             .optional()?
+            && existing_by_hash.id != id
         {
-            if existing_by_hash.id != id {
-                return self.record_open_with_hash(&canonical, file_hash, book);
-            }
+            return self.record_open_with_hash(&canonical, file_hash, book);
         }
 
         let cover_path = self.save_cover_cache(file_hash, book.cover.as_deref(), true)?;
@@ -392,7 +402,9 @@ impl Store {
                 canonical_str,
                 book.title,
                 book.author,
-                cover_path.as_ref().map(|p| p.to_string_lossy().into_owned()),
+                cover_path
+                    .as_ref()
+                    .map(|p| p.to_string_lossy().into_owned()),
             ],
         )?;
         self.get_entry(id)?.context("无法读取重新定位后的历史记录")
@@ -477,10 +489,10 @@ impl Store {
         )?;
         let covers_dir = self.root.join("covers");
         if let Some(entry) = entry {
-            if let Some(cover) = entry.cover_path {
-                if cover.starts_with(&covers_dir) {
-                    let _ = fs::remove_file(cover);
-                }
+            if let Some(cover) = entry.cover_path
+                && cover.starts_with(&covers_dir)
+            {
+                let _ = fs::remove_file(cover);
             }
             let prefix = format!("{}.", entry.file_hash);
             if let Ok(entries) = fs::read_dir(&covers_dir) {
@@ -533,13 +545,7 @@ impl Store {
             .map_err(Into::into)
     }
 
-    pub fn add_annotation(
-        &self,
-        book_id: i64,
-        cfi: &str,
-        color: &str,
-        text: &str,
-    ) -> Result<i64> {
+    pub fn add_annotation(&self, book_id: i64, cfi: &str, color: &str, text: &str) -> Result<i64> {
         self.conn.execute(
             "INSERT INTO annotations(book_id, cfi, color, type, text)
              VALUES(?1, ?2, ?3, 'highlight', ?4)",
@@ -591,7 +597,14 @@ impl Store {
 
     pub fn book_settings(&self, book_id: i64) -> anyhow::Result<Option<String>> {
         use rusqlite::OptionalExtension;
-        Ok(self.conn.query_row("SELECT value FROM book_settings WHERE book_id=?1", [book_id], |r| r.get(0)).optional()?)
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT value FROM book_settings WHERE book_id=?1",
+                [book_id],
+                |r| r.get(0),
+            )
+            .optional()?)
     }
 
     pub fn save_book_settings(&self, book_id: i64, value: &str) -> Result<()> {
@@ -635,8 +648,7 @@ mod tests {
     use std::fs;
 
     fn temp_dir() -> std::path::PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("verso-store-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("verso-store-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -753,7 +765,10 @@ mod tests {
             .relocate_entry_with_hash(restored.id, &relocated_path, &relocated_hash, &book)
             .unwrap();
         assert_eq!(relocated.id, restored.id);
-        assert_eq!(relocated.file_path, fs::canonicalize(&relocated_path).unwrap());
+        assert_eq!(
+            relocated.file_path,
+            fs::canonicalize(&relocated_path).unwrap()
+        );
         assert_eq!(relocated.cfi.as_deref(), Some(cfi));
         assert_eq!(relocated.fraction, 0.42);
 

@@ -12,7 +12,7 @@ use zip::ZipArchive;
 const MAX_BOOK_FILE_BYTES: u64 = 512 * 1024 * 1024;
 pub(crate) const MAX_ZIP_ENTRIES: usize = 20_000;
 pub(crate) const MAX_ZIP_TOTAL_UNCOMPRESSED: u128 = 512 * 1024 * 1024;
-const MAX_COMIC_INFO_BYTES: usize = 1 * 1024 * 1024;
+const MAX_COMIC_INFO_BYTES: usize = 1024 * 1024;
 const MAX_COVER_BYTES: usize = 20 * 1024 * 1024;
 const MAX_FB2_BYTES: usize = 64 * 1024 * 1024;
 
@@ -23,10 +23,10 @@ pub(crate) fn validate_zip_limits(
     if entry_count > MAX_ZIP_ENTRIES {
         bail!("压缩包内条目数量超出安全上限");
     }
-    if let Some(total) = total_uncompressed {
-        if total > MAX_ZIP_TOTAL_UNCOMPRESSED {
-            bail!("压缩包解压总大小超出安全上限");
-        }
+    if let Some(total) = total_uncompressed
+        && total > MAX_ZIP_TOTAL_UNCOMPRESSED
+    {
+        bail!("压缩包解压总大小超出安全上限");
     }
     Ok(())
 }
@@ -146,7 +146,7 @@ pub fn decode_base64(input: &str) -> Option<Vec<u8>> {
     }
 
     let mut out = Vec::with_capacity(clean.len() / 4 * 3);
-    for chunk in clean.chunks_exact(4) {
+    for chunk in clean.as_chunks::<4>().0 {
         let a = val(chunk[0])?;
         let b = val(chunk[1])?;
         out.push((a << 2) | (b >> 4));
@@ -198,9 +198,7 @@ fn natural_cmp(a: &str, b: &str) -> Ordering {
                 return ord;
             }
         } else {
-            let ord = ab[i]
-                .to_ascii_lowercase()
-                .cmp(&bb[j].to_ascii_lowercase());
+            let ord = ab[i].to_ascii_lowercase().cmp(&bb[j].to_ascii_lowercase());
             if ord != Ordering::Equal {
                 return ord;
             }
@@ -257,30 +255,28 @@ fn parse_cbz_reader<R: Read + Seek>(path: &Path, reader: R) -> Result<BookMeta> 
 
     let mut title = fallback_title(path);
     let mut author = String::new();
-    if let Some(info_name) = comic_info_name {
-        if let Ok(raw) = read_zip_entry_limited(&mut zip, &info_name, MAX_COMIC_INFO_BYTES) {
-            if let Ok(xml) = String::from_utf8(raw) {
-                if let Ok(doc) = Document::parse(&xml) {
-                    if let Some(t) = doc
-                        .descendants()
-                        .find(|n| n.tag_name().name() == "Title")
-                        .and_then(|n| n.text())
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                    {
-                        title = t.to_owned();
-                    }
-                    if let Some(w) = doc
-                        .descendants()
-                        .find(|n| n.tag_name().name() == "Writer")
-                        .and_then(|n| n.text())
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                    {
-                        author = w.to_owned();
-                    }
-                }
-            }
+    if let Some(info_name) = comic_info_name
+        && let Ok(raw) = read_zip_entry_limited(&mut zip, &info_name, MAX_COMIC_INFO_BYTES)
+        && let Ok(xml) = String::from_utf8(raw)
+        && let Ok(doc) = Document::parse(&xml)
+    {
+        if let Some(t) = doc
+            .descendants()
+            .find(|n| n.tag_name().name() == "Title")
+            .and_then(|n| n.text())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            title = t.to_owned();
+        }
+        if let Some(w) = doc
+            .descendants()
+            .find(|n| n.tag_name().name() == "Writer")
+            .and_then(|n| n.text())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            author = w.to_owned();
         }
     }
 
@@ -445,7 +441,8 @@ pub fn parse_book_file(path: &Path) -> Result<BookMeta> {
             }
             let file = File::open(path)?;
             let mut bytes = Vec::with_capacity(file_len as usize);
-            file.take(MAX_FB2_BYTES as u64 + 1).read_to_end(&mut bytes)?;
+            file.take(MAX_FB2_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)?;
             if bytes.len() > MAX_FB2_BYTES {
                 bail!("FB2 文件超出安全大小限制");
             }
@@ -472,11 +469,11 @@ pub fn parse_book_file(path: &Path) -> Result<BookMeta> {
             parse_mobi(path, &header[..read])?
         }
     };
-    if let Some(cover) = meta.cover.as_deref() {
-        if let Some(thumb) = crate::thumbnail::downscale_cover(cover, crate::thumbnail::COVER_MAX_PX)
-        {
-            meta.cover = Some(thumb);
-        }
+    if let Some(cover) = meta.cover.as_deref()
+        && let Some(thumb) =
+            crate::thumbnail::downscale_cover(cover, crate::thumbnail::COVER_MAX_PX)
+    {
+        meta.cover = Some(thumb);
     }
     Ok(meta)
 }
@@ -513,15 +510,42 @@ mod tests {
 
     #[test]
     fn detects_supported_formats_case_insensitively() {
-        assert_eq!(BookFormat::from_path(Path::new("a.epub")), Some(BookFormat::Epub));
-        assert_eq!(BookFormat::from_path(Path::new("a.AZW3")), Some(BookFormat::Mobi));
-        assert_eq!(BookFormat::from_path(Path::new("a.mobi")), Some(BookFormat::Mobi));
-        assert_eq!(BookFormat::from_path(Path::new("a.azw")), Some(BookFormat::Mobi));
-        assert_eq!(BookFormat::from_path(Path::new("a.prc")), Some(BookFormat::Mobi));
-        assert_eq!(BookFormat::from_path(Path::new("a.CBZ")), Some(BookFormat::Cbz));
-        assert_eq!(BookFormat::from_path(Path::new("a.fb2")), Some(BookFormat::Fb2));
-        assert_eq!(BookFormat::from_path(Path::new("a.fbz")), Some(BookFormat::Fbz));
-        assert_eq!(BookFormat::from_path(Path::new("a.FB2.ZIP")), Some(BookFormat::Fbz));
+        assert_eq!(
+            BookFormat::from_path(Path::new("a.epub")),
+            Some(BookFormat::Epub)
+        );
+        assert_eq!(
+            BookFormat::from_path(Path::new("a.AZW3")),
+            Some(BookFormat::Mobi)
+        );
+        assert_eq!(
+            BookFormat::from_path(Path::new("a.mobi")),
+            Some(BookFormat::Mobi)
+        );
+        assert_eq!(
+            BookFormat::from_path(Path::new("a.azw")),
+            Some(BookFormat::Mobi)
+        );
+        assert_eq!(
+            BookFormat::from_path(Path::new("a.prc")),
+            Some(BookFormat::Mobi)
+        );
+        assert_eq!(
+            BookFormat::from_path(Path::new("a.CBZ")),
+            Some(BookFormat::Cbz)
+        );
+        assert_eq!(
+            BookFormat::from_path(Path::new("a.fb2")),
+            Some(BookFormat::Fb2)
+        );
+        assert_eq!(
+            BookFormat::from_path(Path::new("a.fbz")),
+            Some(BookFormat::Fbz)
+        );
+        assert_eq!(
+            BookFormat::from_path(Path::new("a.FB2.ZIP")),
+            Some(BookFormat::Fbz)
+        );
         assert_eq!(BookFormat::from_path(Path::new("a.pdf")), None);
         assert_eq!(BookFormat::from_path(Path::new("a.txt")), None);
         assert_eq!(BookFormat::from_path(Path::new("a.zip")), None);
@@ -560,7 +584,10 @@ mod tests {
         let meta = parse_book(Path::new("/tmp/raw_name.cbz"), buf.get_ref()).unwrap();
         assert_eq!(meta.title, "Space Cat");
         assert_eq!(meta.author, "Jane");
-        assert_eq!(meta.cover.as_deref(), Some(b"\x89PNG\r\n\x1a\npage-two".as_slice()));
+        assert_eq!(
+            meta.cover.as_deref(),
+            Some(b"\x89PNG\r\n\x1a\npage-two".as_slice())
+        );
     }
 
     #[test]

@@ -144,10 +144,10 @@ fn cached_home_dir() -> Option<&'static PathBuf> {
 }
 
 fn display_path(path: &Path) -> String {
-    if let Some(home) = cached_home_dir() {
-        if let Ok(relative) = path.strip_prefix(home) {
-            return format!("~/{}", relative.display());
-        }
+    if let Some(home) = cached_home_dir()
+        && let Ok(relative) = path.strip_prefix(home)
+    {
+        return format!("~/{}", relative.display());
     }
     path.display().to_string()
 }
@@ -241,7 +241,7 @@ impl HistoryView {
     ) {
         let now = Instant::now();
         if force_all {
-            for (_, (cancel, _)) in &self.active_probes {
+            for (cancel, _) in self.active_probes.values() {
                 cancel.store(true, Ordering::Relaxed);
             }
         }
@@ -288,7 +288,7 @@ impl HistoryView {
                     })
                 })
                 .await;
-            let _ = cx.update(|cx| {
+            cx.update(|cx| {
                 if let Some(view) = view.upgrade() {
                     view.update(cx, |this, cx| {
                         if let Some((_, keys)) = this.active_probes.remove(&generation) {
@@ -326,16 +326,14 @@ impl HistoryView {
                         for row in &mut this.rows {
                             if let Some((file_path, cover_path, file_exists, cover_exists)) =
                                 by_id.get(&row.entry.id)
+                                && &row.entry.file_path == file_path
+                                && &row.entry.cover_path == cover_path
+                                && (row.file_exists != *file_exists
+                                    || row.cover_exists != *cover_exists)
                             {
-                                if &row.entry.file_path == file_path
-                                    && &row.entry.cover_path == cover_path
-                                    && (row.file_exists != *file_exists
-                                        || row.cover_exists != *cover_exists)
-                                {
-                                    row.file_exists = *file_exists;
-                                    row.cover_exists = *cover_exists;
-                                    changed = true;
-                                }
+                                row.file_exists = *file_exists;
+                                row.cover_exists = *cover_exists;
+                                changed = true;
                             }
                         }
                         if changed {
@@ -518,7 +516,7 @@ impl HistoryView {
                     Ok::<_, anyhow::Error>((file_hash, parsed))
                 })
                 .await;
-            let _ = cx.update(|cx| {
+            cx.update(|cx| {
                 let outcome = prepared.and_then(|(file_hash, parsed)| {
                     let entry = store.relocate_entry_with_hash(id, &path, &file_hash, &parsed)?;
                     open_reader_for_entry(entry.clone(), false, cx)?;
