@@ -1,4 +1,4 @@
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use percent_encoding::percent_decode_str;
 use roxmltree::Document;
 use std::{
@@ -9,15 +9,30 @@ use std::{
 };
 use zip::ZipArchive;
 
+const MAX_CONTAINER_BYTES: usize = 256 * 1024;
+const MAX_OPF_BYTES: usize = 4 * 1024 * 1024;
+const MAX_COVER_BYTES: usize = 20 * 1024 * 1024;
+
 pub struct Epub {
     pub title: String,
     pub author: String,
     pub cover: Option<Vec<u8>>,
 }
 
-fn read_entry<R: Read + Seek>(zip: &mut ZipArchive<R>, path: &str) -> Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    zip.by_name(path)?.read_to_end(&mut bytes)?;
+fn read_entry_limited<R: Read + Seek>(
+    zip: &mut ZipArchive<R>,
+    path: &str,
+    max_bytes: usize,
+) -> Result<Vec<u8>> {
+    let entry = zip.by_name(path)?;
+    if entry.size() > max_bytes as u64 {
+        bail!("EPUB 内条目 {path} 超出大小限制");
+    }
+    let mut bytes = Vec::with_capacity((entry.size() as usize).min(max_bytes));
+    entry.take(max_bytes as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > max_bytes {
+        bail!("EPUB 内条目 {path} 超出大小限制");
+    }
     Ok(bytes)
 }
 
@@ -43,7 +58,11 @@ pub fn parse(path: &Path) -> Result<Epub> {
 
 pub fn parse_reader<R: Read + Seek>(reader: R) -> Result<Epub> {
     let mut zip = ZipArchive::new(reader)?;
-    let container = String::from_utf8(read_entry(&mut zip, "META-INF/container.xml")?)?;
+    let container = String::from_utf8(read_entry_limited(
+        &mut zip,
+        "META-INF/container.xml",
+        MAX_CONTAINER_BYTES,
+    )?)?;
     let container_doc = Document::parse(&container)?;
     let opf_path = container_doc
         .descendants()
@@ -51,7 +70,7 @@ pub fn parse_reader<R: Read + Seek>(reader: R) -> Result<Epub> {
         .and_then(|node| node.attribute("full-path"))
         .context("EPUB 中缺少 OPF 文件")?
         .to_owned();
-    let opf = String::from_utf8(read_entry(&mut zip, &opf_path)?)?;
+    let opf = String::from_utf8(read_entry_limited(&mut zip, &opf_path, MAX_OPF_BYTES)?)?;
     let doc = Document::parse(&opf)?;
     let title = doc
         .descendants()
@@ -93,7 +112,9 @@ pub fn parse_reader<R: Read + Seek>(reader: R) -> Result<Epub> {
             .values()
             .find(|(_, props)| props.split_whitespace().any(|prop| prop == "cover-image"))
     });
-    let cover = cover_href.and_then(|(href, _)| read_entry(&mut zip, &join_zip(base, href)).ok());
+    let cover = cover_href.and_then(|(href, _)| {
+        read_entry_limited(&mut zip, &join_zip(base, href), MAX_COVER_BYTES).ok()
+    });
     Ok(Epub {
         title,
         author,
@@ -103,8 +124,11 @@ pub fn parse_reader<R: Read + Seek>(reader: R) -> Result<Epub> {
 
 #[cfg(test)]
 mod tests {
-    use super::{join_zip, parse};
-    use std::{fs::File, io::Write};
+    use super::{MAX_CONTAINER_BYTES, join_zip, parse, parse_reader};
+    use std::{
+        fs::File,
+        io::{Cursor, Write},
+    };
     use zip::{ZipWriter, write::SimpleFileOptions};
 
     #[test]
@@ -145,5 +169,20 @@ mod tests {
         assert_eq!(epub.title, "Picture Book");
         assert_eq!(epub.author, "Artist");
         assert_eq!(epub.cover.as_deref(), Some(b"cover-image-bytes".as_slice()));
+    }
+
+    #[test]
+    fn rejects_oversized_container_xml() {
+        let mut buf = Cursor::new(Vec::new());
+        {
+            let mut zip = ZipWriter::new(&mut buf);
+            zip.start_file("META-INF/container.xml", SimpleFileOptions::default())
+                .unwrap();
+            let oversized = vec![b'A'; MAX_CONTAINER_BYTES + 16];
+            zip.write_all(&oversized).unwrap();
+            zip.finish().unwrap();
+        }
+        buf.set_position(0);
+        assert!(parse_reader(buf).is_err());
     }
 }

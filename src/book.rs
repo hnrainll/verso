@@ -3,11 +3,32 @@ use anyhow::{Context, Result, bail};
 use roxmltree::Document;
 use std::{
     cmp::Ordering,
-    fs::{self, File},
+    fs::File,
     io::{Cursor, Read, Seek},
     path::Path,
 };
 use zip::ZipArchive;
+
+const MAX_COMIC_INFO_BYTES: usize = 1 * 1024 * 1024;
+const MAX_COVER_BYTES: usize = 20 * 1024 * 1024;
+const MAX_FB2_BYTES: usize = 64 * 1024 * 1024;
+
+fn read_zip_entry_limited<R: Read + Seek>(
+    zip: &mut ZipArchive<R>,
+    name: &str,
+    max_bytes: usize,
+) -> Result<Vec<u8>> {
+    let entry = zip.by_name(name)?;
+    if entry.size() > max_bytes as u64 {
+        bail!("压缩包内条目 {name} 超出大小限制");
+    }
+    let mut out = Vec::with_capacity((entry.size() as usize).min(max_bytes));
+    entry.take(max_bytes as u64 + 1).read_to_end(&mut out)?;
+    if out.len() > max_bytes {
+        bail!("压缩包内条目 {name} 超出大小限制");
+    }
+    Ok(out)
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BookFormat {
@@ -214,9 +235,8 @@ fn parse_cbz_reader<R: Read + Seek>(path: &Path, reader: R) -> Result<BookMeta> 
     let mut title = fallback_title(path);
     let mut author = String::new();
     if let Some(info_name) = comic_info_name {
-        if let Ok(mut entry) = zip.by_name(&info_name) {
-            let mut xml = String::new();
-            if entry.read_to_string(&mut xml).is_ok() {
+        if let Ok(raw) = read_zip_entry_limited(&mut zip, &info_name, MAX_COMIC_INFO_BYTES) {
+            if let Ok(xml) = String::from_utf8(raw) {
                 if let Ok(doc) = Document::parse(&xml) {
                     if let Some(t) = doc
                         .descendants()
@@ -241,20 +261,9 @@ fn parse_cbz_reader<R: Read + Seek>(path: &Path, reader: R) -> Result<BookMeta> 
         }
     }
 
-    let mut cover = Vec::new();
-    let cover = if zip
-        .by_name(&images[0])
-        .and_then(|mut entry| {
-            entry.read_to_end(&mut cover)?;
-            Ok(())
-        })
-        .is_ok()
-        && !cover.is_empty()
-    {
-        Some(cover)
-    } else {
-        None
-    };
+    let cover = read_zip_entry_limited(&mut zip, &images[0], MAX_COVER_BYTES)
+        .ok()
+        .filter(|bytes| !bytes.is_empty());
 
     Ok(BookMeta {
         title,
@@ -361,8 +370,13 @@ fn parse_fbz_reader<R: Read + Seek>(path: &Path, reader: R) -> Result<BookMeta> 
     let entry_name = target
         .or(first_file)
         .context("FBZ 压缩包中未找到 FB2 文件")?;
-    let mut raw = Vec::new();
-    zip.by_name(&entry_name)?.read_to_end(&mut raw)?;
+    let Ok(raw) = read_zip_entry_limited(&mut zip, &entry_name, MAX_FB2_BYTES) else {
+        return Ok(BookMeta {
+            title: fallback_title(path),
+            author: String::new(),
+            cover: None,
+        });
+    };
 
     Ok(std::str::from_utf8(&raw)
         .map(|xml| parse_fb2_xml(path, xml))
@@ -404,14 +418,32 @@ pub fn parse_book_file(path: &Path) -> Result<BookMeta> {
         BookFormat::Epub => epub_meta(path, epub::parse(path)?),
         BookFormat::Cbz => parse_cbz_reader(path, File::open(path)?)?,
         BookFormat::Fb2 => {
-            let bytes = fs::read(path)?;
-            std::str::from_utf8(&bytes)
-                .map(|xml| parse_fb2_xml(path, xml))
-                .unwrap_or_else(|_| BookMeta {
+            let file = File::open(path)?;
+            if file.metadata()?.len() > MAX_FB2_BYTES as u64 {
+                BookMeta {
                     title: fallback_title(path),
                     author: String::new(),
                     cover: None,
-                })
+                }
+            } else {
+                let mut bytes = Vec::new();
+                file.take(MAX_FB2_BYTES as u64 + 1).read_to_end(&mut bytes)?;
+                if bytes.len() > MAX_FB2_BYTES {
+                    BookMeta {
+                        title: fallback_title(path),
+                        author: String::new(),
+                        cover: None,
+                    }
+                } else {
+                    std::str::from_utf8(&bytes)
+                        .map(|xml| parse_fb2_xml(path, xml))
+                        .unwrap_or_else(|_| BookMeta {
+                            title: fallback_title(path),
+                            author: String::new(),
+                            cover: None,
+                        })
+                }
+            }
         }
         BookFormat::Fbz => parse_fbz_reader(path, File::open(path)?)?,
         BookFormat::Mobi => {
@@ -457,7 +489,9 @@ pub fn parse_book(path: &Path, bytes: &[u8]) -> Result<BookMeta> {
 
 #[cfg(test)]
 mod tests {
-    use super::{BookFormat, decode_base64, fallback_title, parse_book};
+    use super::{
+        BookFormat, decode_base64, fallback_title, parse_book, read_zip_entry_limited,
+    };
     use std::{
         io::{Cursor, Write},
         path::Path,
@@ -558,5 +592,26 @@ mod tests {
         assert!(meta.cover.is_none());
 
         assert!(parse_book(Path::new("/tmp/broken.mobi"), b"not-a-mobi").is_err());
+    }
+
+    #[test]
+    fn rejects_zip_entries_exceeding_limit() {
+        let mut buf = Cursor::new(Vec::new());
+        {
+            let mut zip = ZipWriter::new(&mut buf);
+            zip.start_file("bomb.txt", SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(&vec![b'0'; 2048]).unwrap();
+            zip.finish().unwrap();
+        }
+        buf.set_position(0);
+        let mut archive = zip::ZipArchive::new(buf).unwrap();
+        assert!(read_zip_entry_limited(&mut archive, "bomb.txt", 1024).is_err());
+        assert_eq!(
+            read_zip_entry_limited(&mut archive, "bomb.txt", 2048)
+                .unwrap()
+                .len(),
+            2048
+        );
     }
 }

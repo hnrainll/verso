@@ -20,6 +20,7 @@ struct FoliateAssets;
 
 const WORKER_COUNT: usize = 8;
 const STREAM_BUF_SIZE: usize = 64 * 1024;
+const READER_CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline' blob: data:; img-src 'self' blob: data:; font-src 'self' blob: data:; media-src 'self' blob: data:; connect-src 'self' blob:; frame-src 'self' blob:; child-src 'self' blob:; object-src 'none'; base-uri 'self' blob:; form-action 'none'";
 
 struct RegisteredBook {
     file_path: PathBuf,
@@ -55,21 +56,24 @@ fn write_bytes_response<W: Write>(
     status: &str,
     mime: &str,
     cache_control: Option<&str>,
+    csp: Option<&str>,
     body: &[u8],
 ) -> std::io::Result<()> {
+    write!(
+        stream,
+        "HTTP/1.1 {status}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\n",
+        body.len()
+    )?;
     if let Some(cache) = cache_control {
-        write!(
-            stream,
-            "HTTP/1.1 {status}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nCache-Control: {cache}\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\n\r\n",
-            body.len()
-        )?;
-    } else {
-        write!(
-            stream,
-            "HTTP/1.1 {status}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\n\r\n",
-            body.len()
-        )?;
+        write!(stream, "Cache-Control: {cache}\r\n")?;
     }
+    if let Some(policy) = csp {
+        write!(stream, "Content-Security-Policy: {policy}\r\n")?;
+    }
+    write!(
+        stream,
+        "Referrer-Policy: no-referrer\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\n\r\n"
+    )?;
     if !body.is_empty() {
         stream.write_all(body)?;
     }
@@ -84,13 +88,13 @@ fn stream_file_response<W: Write>(
     let mut file = match File::open(file_path) {
         Ok(file) => file,
         Err(_) => {
-            return write_bytes_response(stream, "404 Not Found", "text/plain", None, b"");
+            return write_bytes_response(stream, "404 Not Found", "text/plain", None, None, b"");
         }
     };
     let len = file.metadata()?.len();
     write!(
         stream,
-        "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {len}\r\nCache-Control: no-store\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\n\r\n"
+        "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {len}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\n\r\n"
     )?;
     let mut buf = [0u8; STREAM_BUF_SIZE];
     loop {
@@ -123,6 +127,17 @@ fn serve_io<R: Read, W: Write>(
         .next()
         .unwrap_or("/");
 
+    if path == "/reader.js" {
+        return write_bytes_response(
+            writer,
+            "200 OK",
+            "text/javascript; charset=utf-8",
+            Some("public, max-age=3600"),
+            None,
+            include_bytes!("reader.js"),
+        );
+    }
+
     if let Some(relative) = path.strip_prefix("/foliate-js/") {
         let relative = PathBuf::from(relative);
         if relative
@@ -143,6 +158,7 @@ fn serve_io<R: Read, W: Write>(
                         "200 OK",
                         mime,
                         Some("public, max-age=3600"),
+                        None,
                         asset.data.as_ref(),
                     );
                 }
@@ -152,12 +168,13 @@ fn serve_io<R: Read, W: Write>(
                         "404 Not Found",
                         "text/plain",
                         None,
+                        None,
                         b"",
                     );
                 }
             }
         } else {
-            return write_bytes_response(writer, "403 Forbidden", "text/plain", None, b"");
+            return write_bytes_response(writer, "403 Forbidden", "text/plain", None, None, b"");
         }
     }
 
@@ -175,10 +192,11 @@ fn serve_io<R: Read, W: Write>(
                         "200 OK",
                         "text/html; charset=utf-8",
                         Some("no-store"),
+                        Some(READER_CSP),
                         include_bytes!("reader.html"),
                     );
                 }
-                return write_bytes_response(writer, "404 Not Found", "text/plain", None, b"");
+                return write_bytes_response(writer, "404 Not Found", "text/plain", None, None, b"");
             } else if sub == "session.json" {
                 let session = books
                     .read()
@@ -190,9 +208,12 @@ fn serve_io<R: Read, W: Write>(
                         "200 OK",
                         "application/json",
                         Some("no-store"),
+                        None,
                         session.as_bytes(),
                     ),
-                    None => write_bytes_response(writer, "404 Not Found", "text/plain", None, b""),
+                    None => {
+                        write_bytes_response(writer, "404 Not Found", "text/plain", None, None, b"")
+                    }
                 };
             } else if sub == "book" || sub == "book.epub" {
                 let target = books
@@ -201,13 +222,15 @@ fn serve_io<R: Read, W: Write>(
                     .and_then(|guard| guard.get(token).map(|b| (b.file_path.clone(), b.mime_type)));
                 return match target {
                     Some((file_path, mime)) => stream_file_response(writer, &file_path, mime),
-                    None => write_bytes_response(writer, "404 Not Found", "text/plain", None, b""),
+                    None => {
+                        write_bytes_response(writer, "404 Not Found", "text/plain", None, None, b"")
+                    }
                 };
             }
         }
     }
 
-    write_bytes_response(writer, "404 Not Found", "text/plain", None, b"")
+    write_bytes_response(writer, "404 Not Found", "text/plain", None, None, b"")
 }
 
 fn serve(
@@ -361,6 +384,15 @@ mod tests {
         let html = simulate_get("/w/b1/", &books);
         assert!(html.starts_with("HTTP/1.1 200 OK"));
         assert!(html.contains("<title>Verso</title>"));
+        assert!(html.contains(r#"<script type="module" src="/reader.js"></script>"#));
+        assert!(html.contains("Content-Security-Policy: default-src 'none'; script-src 'self';"));
+        assert!(html.contains("Referrer-Policy: no-referrer"));
+
+        let reader_js = simulate_get("/reader.js", &books);
+        assert!(reader_js.starts_with("HTTP/1.1 200 OK"));
+        assert!(reader_js.contains("Content-Type: text/javascript; charset=utf-8"));
+        assert!(reader_js.contains("Cache-Control: public, max-age=3600"));
+        assert!(reader_js.contains("event.detail?.isScript"));
 
         let session = simulate_get("/w/b1/session.json", &books);
         assert!(session.starts_with("HTTP/1.1 200 OK"));
