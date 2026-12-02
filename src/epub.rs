@@ -1,7 +1,12 @@
 use anyhow::{Context, Result};
 use percent_encoding::percent_decode_str;
 use roxmltree::Document;
-use std::{collections::HashMap, fs::File, io::Read, path::Path};
+use std::{
+    collections::HashMap,
+    fs::File,
+    io::{Read, Seek},
+    path::Path,
+};
 use zip::ZipArchive;
 
 pub struct Epub {
@@ -10,7 +15,7 @@ pub struct Epub {
     pub cover: Option<Vec<u8>>,
 }
 
-fn read_entry(zip: &mut ZipArchive<File>, path: &str) -> Result<Vec<u8>> {
+fn read_entry<R: Read + Seek>(zip: &mut ZipArchive<R>, path: &str) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     zip.by_name(path)?.read_to_end(&mut bytes)?;
     Ok(bytes)
@@ -33,7 +38,11 @@ fn join_zip(base: &str, relative: &str) -> String {
 }
 
 pub fn parse(path: &Path) -> Result<Epub> {
-    let mut zip = ZipArchive::new(File::open(path)?)?;
+    parse_reader(File::open(path)?)
+}
+
+pub fn parse_reader<R: Read + Seek>(reader: R) -> Result<Epub> {
+    let mut zip = ZipArchive::new(reader)?;
     let container = String::from_utf8(read_entry(&mut zip, "META-INF/container.xml")?)?;
     let container_doc = Document::parse(&container)?;
     let opf_path = container_doc

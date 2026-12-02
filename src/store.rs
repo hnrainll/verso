@@ -3,8 +3,10 @@ use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::HashMap,
     fmt::Write as _,
-    fs,
+    fs::{self, File},
+    io::Read as _,
     path::{Path, PathBuf},
 };
 
@@ -37,13 +39,32 @@ pub struct Store {
     root: PathBuf,
 }
 
-pub fn hash_bytes(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
+fn encode_hex(digest: &[u8]) -> String {
     let mut out = String::with_capacity(digest.len() * 2);
     for byte in digest {
         let _ = write!(&mut out, "{byte:02x}");
     }
     out
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn hash_bytes(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    encode_hex(&digest)
+}
+
+pub fn hash_file(path: &Path) -> Result<String> {
+    let mut file = File::open(path).with_context(|| format!("无法读取 {}", path.display()))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(encode_hex(&hasher.finalize()))
 }
 
 pub fn normalize_path(path: &Path) -> PathBuf {
@@ -144,6 +165,8 @@ impl Store {
                 created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
                 FOREIGN KEY (book_id) REFERENCES reading_history(id) ON DELETE CASCADE
             );
+            CREATE INDEX IF NOT EXISTS idx_annotations_book_cfi
+                ON annotations(book_id, cfi);
             CREATE TABLE IF NOT EXISTS settings (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
@@ -190,12 +213,14 @@ impl Store {
         if trimmed.starts_with(b"<svg") || trimmed.starts_with(b"<?xml") {
             return Ok(None);
         }
+        let thumb = crate::thumbnail::downscale_cover(bytes, crate::thumbnail::COVER_MAX_PX);
+        let final_bytes = thumb.as_deref().unwrap_or(bytes);
         let path = self
             .root
             .join("covers")
-            .join(format!("{file_hash}.{}", cover_extension(bytes)));
+            .join(format!("{file_hash}.{}", cover_extension(final_bytes)));
         if !path.exists() {
-            fs::write(&path, bytes)?;
+            fs::write(&path, final_bytes)?;
         }
         Ok(Some(path))
     }
@@ -206,23 +231,33 @@ impl Store {
     /// 1. Content SHA-256 hash: seamlessly resumes progress & highlights even if moved/renamed.
     /// 2. Same canonical file path + same title: updates hash if edited in place.
     /// 3. Otherwise creates a new history entry.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn record_open(&self, path: &Path, bytes: &[u8], book: &BookMeta) -> Result<HistoryEntry> {
+        let file_hash = hash_bytes(bytes);
+        self.record_open_with_hash(path, &file_hash, book)
+    }
+
+    pub fn record_open_with_hash(
+        &self,
+        path: &Path,
+        file_hash: &str,
+        book: &BookMeta,
+    ) -> Result<HistoryEntry> {
         let canonical = normalize_path(path);
         let canonical_str = canonical.to_string_lossy().into_owned();
-        let file_hash = hash_bytes(bytes);
 
         if let Some(existing) = self
             .conn
             .query_row(
                 &format!("{HISTORY_SELECT} WHERE file_hash=?1"),
-                [&file_hash],
+                [file_hash],
                 map_history_row,
             )
             .optional()?
         {
             let cover_path = match existing.cover_path {
                 Some(path) if path.exists() => Some(path),
-                _ => self.save_cover_cache(&file_hash, book.cover.as_deref())?,
+                _ => self.save_cover_cache(file_hash, book.cover.as_deref())?,
             };
             let title = if book.author.is_empty() && book.cover.is_none() && !existing.title.is_empty() {
                 &existing.title
@@ -265,7 +300,7 @@ impl Store {
             .optional()?
         {
             let cover_path = self
-                .save_cover_cache(&file_hash, book.cover.as_deref())?
+                .save_cover_cache(file_hash, book.cover.as_deref())?
                 .or(existing.cover_path);
             let author = if book.author.is_empty() {
                 &existing.author
@@ -289,7 +324,7 @@ impl Store {
                 .context("无法读取已更新的历史记录");
         }
 
-        let cover_path = self.save_cover_cache(&file_hash, book.cover.as_deref())?;
+        let cover_path = self.save_cover_cache(file_hash, book.cover.as_deref())?;
         self.conn.execute(
             "INSERT INTO reading_history(file_hash, file_path, title, author, cover_path)
              VALUES(?1, ?2, ?3, ?4, ?5)",
@@ -307,32 +342,31 @@ impl Store {
 
     /// Relocate a missing history entry to a user-selected file path.
     /// If the new file matches another existing history entry by hash, returns that entry.
-    pub fn relocate_entry(
+    pub fn relocate_entry_with_hash(
         &self,
         id: i64,
         new_path: &Path,
-        bytes: &[u8],
+        file_hash: &str,
         book: &BookMeta,
     ) -> Result<HistoryEntry> {
         let canonical = normalize_path(new_path);
         let canonical_str = canonical.to_string_lossy().into_owned();
-        let file_hash = hash_bytes(bytes);
 
         if let Some(existing_by_hash) = self
             .conn
             .query_row(
                 &format!("{HISTORY_SELECT} WHERE file_hash=?1"),
-                [&file_hash],
+                [file_hash],
                 map_history_row,
             )
             .optional()?
         {
             if existing_by_hash.id != id {
-                return self.record_open(&canonical, bytes, book);
+                return self.record_open_with_hash(&canonical, file_hash, book);
             }
         }
 
-        let cover_path = self.save_cover_cache(&file_hash, book.cover.as_deref())?;
+        let cover_path = self.save_cover_cache(file_hash, book.cover.as_deref())?;
         self.conn.execute(
             "UPDATE reading_history
              SET file_hash=?2, file_path=?3, title=?4, author=?5,
@@ -495,6 +529,7 @@ impl Store {
         Ok(())
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn setting(&self, key: &str) -> Option<String> {
         self.conn
             .query_row("SELECT value FROM settings WHERE key=?1", [key], |r| {
@@ -503,6 +538,23 @@ impl Store {
             .ok()
     }
 
+    pub fn all_settings(&self) -> HashMap<String, String> {
+        let mut map = HashMap::new();
+        let Ok(mut stmt) = self.conn.prepare("SELECT key, value FROM settings") else {
+            return map;
+        };
+        let Ok(rows) = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        }) else {
+            return map;
+        };
+        for (k, v) in rows.flatten() {
+            map.insert(k, v);
+        }
+        map
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn save_setting(&self, key: &str, value: &str) -> Result<()> {
         self.conn.execute(
             "INSERT INTO settings(key, value) VALUES(?1, ?2)
@@ -511,11 +563,29 @@ impl Store {
         )?;
         Ok(())
     }
+
+    pub fn save_settings_batch(&self, pairs: &[(&str, String)]) -> Result<()> {
+        if pairs.is_empty() {
+            return Ok(());
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT INTO settings(key, value) VALUES(?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            )?;
+            for (key, value) in pairs {
+                stmt.execute(params![key, value])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Store, cover_extension, hash_bytes};
+    use super::{Store, cover_extension, hash_bytes, hash_file};
     use crate::book::BookMeta;
     use std::fs;
 
@@ -549,6 +619,7 @@ mod tests {
 
         let entry = store.record_open(&path_a, bytes, &book).unwrap();
         assert_eq!(entry.file_hash, hash_bytes(bytes));
+        assert_eq!(hash_file(&path_a).unwrap(), hash_bytes(bytes));
         assert!(entry.cover_path.as_ref().is_some_and(|p| p.exists()));
 
         let cfi = "epubcfi(/6/12!/4/42,/1:10,/1:20)";
@@ -644,6 +715,16 @@ mod tests {
         assert_eq!(cover_extension(b"\x89PNG\r\n\x1a\n..."), "png");
         assert_eq!(cover_extension(b"GIF89a..."), "gif");
         assert_eq!(cover_extension(b"\xff\xd8\xff..."), "jpg");
+
+        store
+            .save_settings_batch(&[
+                ("font_size", "20.00".to_owned()),
+                ("theme", "sepia".to_owned()),
+            ])
+            .unwrap();
+        let all = store.all_settings();
+        assert_eq!(all.get("font_size").map(String::as_str), Some("20.00"));
+        assert_eq!(all.get("theme").map(String::as_str), Some("sepia"));
 
         let _ = fs::remove_dir_all(&root);
     }

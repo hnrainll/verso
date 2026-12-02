@@ -1,19 +1,29 @@
 use crate::{
     AppState,
-    book::{is_supported_book_path, parse_book},
+    book::{is_supported_book_path, parse_book_file},
     open_book_paths, open_reader_for_entry, prompt_open_books,
-    store::{HistoryEntry, Store},
+    store::{HistoryEntry, Store, hash_file},
 };
 use anyhow::Context as _;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use std::{fs, path::Path, rc::Rc};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::OnceLock,
+};
+
+fn cached_home_dir() -> Option<&'static PathBuf> {
+    static HOME: OnceLock<Option<PathBuf>> = OnceLock::new();
+    HOME.get_or_init(dirs::home_dir).as_ref()
+}
 
 fn display_path(path: &Path) -> String {
-    if let Some(home) = dirs::home_dir() {
-        if let Ok(relative) = path.strip_prefix(&home) {
+    if let Some(home) = cached_home_dir() {
+        if let Ok(relative) = path.strip_prefix(home) {
             return format!("~/{}", relative.display());
         }
     }
@@ -28,9 +38,34 @@ fn short_time(ts: &str) -> String {
     }
 }
 
+#[derive(Clone)]
+struct HistoryRow {
+    entry: HistoryEntry,
+    file_exists: bool,
+    cover_exists: bool,
+    display_path: String,
+    short_time: String,
+}
+
+impl HistoryRow {
+    fn from_entry(entry: HistoryEntry, prev: Option<(bool, bool)>) -> Self {
+        let display_path = display_path(&entry.file_path);
+        let short_time = short_time(&entry.last_opened_at);
+        let (file_exists, cover_exists) = prev.unwrap_or((true, entry.cover_path.is_some()));
+        Self {
+            entry,
+            file_exists,
+            cover_exists,
+            display_path,
+            short_time,
+        }
+    }
+}
+
 pub struct HistoryView {
     store: Rc<Store>,
-    entries: Vec<HistoryEntry>,
+    rows: Vec<HistoryRow>,
+    probe_generation: u64,
     error: Option<String>,
 }
 
@@ -40,21 +75,143 @@ impl HistoryView {
             Ok(entries) => (entries, None),
             Err(error) => (Vec::new(), Some(format!("读取历史记录失败：{error}"))),
         };
-        cx.new(|_| Self {
-            store,
-            entries,
-            error: initial_error.or(load_error),
+        let rows = entries
+            .into_iter()
+            .map(|entry| HistoryRow::from_entry(entry, None))
+            .collect();
+        cx.new(|cx| {
+            let mut this = Self {
+                store,
+                rows,
+                probe_generation: 0,
+                error: initial_error.or(load_error),
+            };
+            this.spawn_existence_probe(cx);
+            this
         })
     }
 
+    fn spawn_existence_probe(&mut self, cx: &mut Context<Self>) {
+        self.probe_generation = self.probe_generation.wrapping_add(1);
+        let generation = self.probe_generation;
+        let targets: Vec<(i64, PathBuf, Option<PathBuf>)> = self
+            .rows
+            .iter()
+            .map(|row| {
+                (
+                    row.entry.id,
+                    row.entry.file_path.clone(),
+                    row.entry.cover_path.clone(),
+                )
+            })
+            .collect();
+        if targets.is_empty() {
+            return;
+        }
+        let bg = cx.background_executor().clone();
+        cx.spawn(async move |view, cx| {
+            let results: Vec<(i64, bool, bool)> = bg
+                .spawn(async move {
+                    targets
+                        .into_iter()
+                        .map(|(id, file_path, cover_path)| {
+                            let file_exists = file_path.exists();
+                            let cover_exists = cover_path.as_ref().is_some_and(|p| p.exists());
+                            (id, file_exists, cover_exists)
+                        })
+                        .collect()
+                })
+                .await;
+            let _ = cx.update(|cx| {
+                if let Some(view) = view.upgrade() {
+                    view.update(cx, |this, cx| {
+                        if this.probe_generation != generation {
+                            return;
+                        }
+                        let map: HashMap<i64, (bool, bool)> = results
+                            .into_iter()
+                            .map(|(id, f, c)| (id, (f, c)))
+                            .collect();
+                        let mut changed = false;
+                        for row in &mut this.rows {
+                            if let Some(&(file_exists, cover_exists)) = map.get(&row.entry.id) {
+                                if row.file_exists != file_exists
+                                    || row.cover_exists != cover_exists
+                                {
+                                    row.file_exists = file_exists;
+                                    row.cover_exists = cover_exists;
+                                    changed = true;
+                                }
+                            }
+                        }
+                        if changed {
+                            cx.notify();
+                        }
+                    });
+                }
+            });
+        })
+        .detach();
+    }
+
     pub fn reload(&mut self, cx: &mut Context<Self>) {
+        let prev_status: HashMap<(i64, PathBuf, Option<PathBuf>), (bool, bool)> = self
+            .rows
+            .iter()
+            .map(|row| {
+                (
+                    (
+                        row.entry.id,
+                        row.entry.file_path.clone(),
+                        row.entry.cover_path.clone(),
+                    ),
+                    (row.file_exists, row.cover_exists),
+                )
+            })
+            .collect();
         match self.store.history() {
             Ok(entries) => {
-                self.entries = entries;
+                self.rows = entries
+                    .into_iter()
+                    .map(|entry| {
+                        let key = (
+                            entry.id,
+                            entry.file_path.clone(),
+                            entry.cover_path.clone(),
+                        );
+                        let prev = prev_status.get(&key).copied();
+                        HistoryRow::from_entry(entry, prev)
+                    })
+                    .collect();
+                self.spawn_existence_probe(cx);
             }
             Err(error) => self.error = Some(format!("读取历史记录失败：{error}")),
         }
         cx.notify();
+    }
+
+    pub fn update_progress(
+        &mut self,
+        book_id: i64,
+        fraction: f64,
+        chapter_title: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(row) = self.rows.iter_mut().find(|r| r.entry.id == book_id) {
+            let chapter_changed = chapter_title
+                .as_deref()
+                .is_some_and(|next| row.entry.chapter_title.as_deref() != Some(next));
+            let frac_changed = (row.entry.fraction - fraction).abs() > 1e-4;
+            if frac_changed {
+                row.entry.fraction = fraction;
+            }
+            if chapter_changed {
+                row.entry.chapter_title = chapter_title;
+            }
+            if frac_changed || chapter_changed {
+                cx.notify();
+            }
+        }
     }
 
     pub fn set_error(&mut self, error: Option<String>, cx: &mut Context<Self>) {
@@ -80,6 +237,7 @@ impl HistoryView {
             multiple: false,
             prompt: Some("重新定位电子书".into()),
         });
+        let bg = cx.background_executor().clone();
         cx.spawn(async move |view, cx| {
             let Ok(Ok(Some(paths))) = result.await else {
                 return;
@@ -87,17 +245,19 @@ impl HistoryView {
             let Some(path) = paths.into_iter().find(|p| is_supported_book_path(p)) else {
                 return;
             };
-            let prepared = fs::read(&path)
-                .with_context(|| format!("无法读取 {}", path.display()))
-                .and_then(|bytes| {
-                    let parsed = parse_book(&path, &bytes)
-                        .with_context(|| format!("无法解析 {}", path.display()))?;
-                    let entry = store.relocate_entry(id, &path, &bytes, &parsed)?;
-                    Ok((entry, bytes))
-                });
+            let task_path = path.clone();
+            let prepared = bg
+                .spawn(async move {
+                    let file_hash = hash_file(&task_path)?;
+                    let parsed = parse_book_file(&task_path)
+                        .with_context(|| format!("无法解析 {}", task_path.display()))?;
+                    Ok::<_, anyhow::Error>((file_hash, parsed))
+                })
+                .await;
             let _ = cx.update(|cx| {
-                let outcome = prepared.and_then(|(entry, bytes)| {
-                    open_reader_for_entry(entry, bytes, false, cx)
+                let outcome = prepared.and_then(|(file_hash, parsed)| {
+                    let entry = store.relocate_entry_with_hash(id, &path, &file_hash, &parsed)?;
+                    open_reader_for_entry(entry, false, cx)
                 });
                 if let Some(view) = view.upgrade() {
                     view.update(cx, |this, cx| {
@@ -123,7 +283,7 @@ impl HistoryView {
 
 impl Render for HistoryView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let count = self.entries.len();
+        let count = self.rows.len();
         v_flex()
             .size_full()
             .bg(rgb(0xf7f6f3))
@@ -233,7 +393,7 @@ impl Render for HistoryView {
                                 ),
                         )
                     })
-                    .child(if self.entries.is_empty() {
+                    .child(if self.rows.is_empty() {
                         v_flex()
                             .flex_1()
                             .items_center()
@@ -284,9 +444,14 @@ impl Render for HistoryView {
                             .flex_1()
                             .gap_2()
                             .overflow_y_scrollbar()
-                            .children(self.entries.iter().cloned().map(|entry| {
+                            .children(self.rows.iter().map(|row| {
+                                let entry = &row.entry;
                                 let id = entry.id;
-                                let exists = entry.file_path.exists();
+                                let exists = row.file_exists;
+                                let cover_path = row
+                                    .cover_exists
+                                    .then(|| entry.cover_path.clone())
+                                    .flatten();
                                 let open_target = entry.clone();
                                 let reveal_path = entry.file_path.clone();
                                 let frac = entry.fraction.clamp(0.0, 1.0);
@@ -301,8 +466,8 @@ impl Render for HistoryView {
                                     .map(str::trim)
                                     .filter(|s| !s.is_empty())
                                     .map(str::to_owned);
-                                let location_text = display_path(&entry.file_path);
-                                let time_text = short_time(&entry.last_opened_at);
+                                let location_text = row.display_path.clone();
+                                let time_text = row.short_time.clone();
 
                                 h_flex()
                                     .id(("history", id as usize))
@@ -325,10 +490,7 @@ impl Render for HistoryView {
                                             this.relocate_entry(id, cx);
                                         }
                                     }))
-                                    .child(
-                                        if let Some(path) =
-                                            entry.cover_path.clone().filter(|p| p.exists())
-                                        {
+                                    .child(if let Some(path) = cover_path {
                                             div()
                                                 .w(px(46.))
                                                 .h(px(64.))

@@ -175,14 +175,17 @@
     backdrop-filter: blur(22px) saturate(160%);
     -webkit-backdrop-filter: blur(22px) saturate(160%);
     opacity: 0;
+    visibility: hidden;
     transform: translateY(-100%);
     pointer-events: none;
-    transition: opacity 170ms ease, transform 190ms cubic-bezier(0.22, 1, 0.36, 1), background-color 180ms ease;
+    transition: opacity 170ms ease, transform 190ms cubic-bezier(0.22, 1, 0.36, 1), background-color 180ms ease, visibility 0s linear 190ms;
   }
   body.chrome-visible .topbar {
     opacity: 1;
+    visibility: visible;
     transform: translateY(0);
     pointer-events: auto;
+    transition: opacity 170ms ease, transform 190ms cubic-bezier(0.22, 1, 0.36, 1), background-color 180ms ease, visibility 0s linear 0s;
   }
   .topbar-group {
     display: flex;
@@ -259,14 +262,17 @@
     backdrop-filter: blur(22px) saturate(160%);
     -webkit-backdrop-filter: blur(22px) saturate(160%);
     opacity: 0;
+    visibility: hidden;
     transform: translateY(100%);
     pointer-events: none;
-    transition: opacity 170ms ease, transform 190ms cubic-bezier(0.22, 1, 0.36, 1), background-color 180ms ease;
+    transition: opacity 170ms ease, transform 190ms cubic-bezier(0.22, 1, 0.36, 1), background-color 180ms ease, visibility 0s linear 190ms;
   }
   body.chrome-visible .bottombar {
     opacity: 1;
+    visibility: visible;
     transform: translateY(0);
     pointer-events: auto;
+    transition: opacity 170ms ease, transform 190ms cubic-bezier(0.22, 1, 0.36, 1), background-color 180ms ease, visibility 0s linear 0s;
   }
   .bottom-group {
     display: flex;
@@ -347,10 +353,15 @@
     box-shadow: var(--shadow-drawer);
     backdrop-filter: blur(28px) saturate(180%);
     -webkit-backdrop-filter: blur(28px) saturate(180%);
+    visibility: hidden;
     transform: translateX(-104%);
-    transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+    transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), visibility 0s linear 220ms;
   }
-  #panel.open { transform: translateX(0); }
+  #panel.open {
+    visibility: visible;
+    transform: translateX(0);
+    transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), visibility 0s linear 0s;
+  }
 
   .panel-header {
     padding: 12px 12px 10px;
@@ -876,21 +887,99 @@
   }
 
   let managed = false
+  let selfTestMode = false
   let view
   let panelKind = null
   let currentTocHref = null
   let currentSection = { current: 0, total: 1 }
+  let tocCache = null
+  let lastAppliedMargin = null
+  let resizeRaf = 0
   let lastSelection
   let lastLocation
+  let pendingRelocate = null
+  let relocateTimer = null
   let savedAnnotations = []
+  let annotationsBySection = new Map()
+  let unindexedAnnotations = []
   let settings = { ...defaultSettings }
   let chromeVisible = false
   let lastAnnotationClickAt = 0
 
+  const RELOCATE_DEBOUNCE_MS = 350
+
+  function flushRelocate() {
+    if (relocateTimer !== null) {
+      clearTimeout(relocateTimer)
+      relocateTimer = null
+    }
+    if (pendingRelocate) {
+      const payload = pendingRelocate
+      pendingRelocate = null
+      report('relocate', payload)
+    }
+  }
+
+  function scheduleRelocate(payload) {
+    pendingRelocate = payload
+    if (relocateTimer !== null) clearTimeout(relocateTimer)
+    relocateTimer = setTimeout(flushRelocate, RELOCATE_DEBOUNCE_MS)
+  }
+
+  window.addEventListener('pagehide', flushRelocate)
+  window.addEventListener('beforeunload', flushRelocate)
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) flushRelocate()
+  })
+
+  function resolveAnnotationSection(cfi) {
+    try {
+      const resolved = view?.resolveNavigation?.(cfi)
+      return typeof resolved?.index === 'number' ? resolved.index : null
+    } catch {
+      return null
+    }
+  }
+
+  function addAnnotationToIndex(annotation) {
+    const idx = resolveAnnotationSection(annotation.cfi)
+    if (idx !== null) {
+      let bucket = annotationsBySection.get(idx)
+      if (!bucket) {
+        bucket = []
+        annotationsBySection.set(idx, bucket)
+      }
+      if (!bucket.some(item => item.cfi === annotation.cfi)) {
+        bucket.push(annotation)
+      }
+    } else if (!unindexedAnnotations.some(item => item.cfi === annotation.cfi)) {
+      unindexedAnnotations.push(annotation)
+    }
+  }
+
+  function removeAnnotationFromIndex(cfi) {
+    for (const [idx, bucket] of annotationsBySection) {
+      const next = bucket.filter(item => item.cfi !== cfi)
+      if (next.length !== bucket.length) {
+        if (next.length) annotationsBySection.set(idx, next)
+        else annotationsBySection.delete(idx)
+      }
+    }
+    unindexedAnnotations = unindexedAnnotations.filter(item => item.cfi !== cfi)
+  }
+
+  function rebuildAnnotationIndex() {
+    annotationsBySection = new Map()
+    unindexedAnnotations = []
+    for (const annotation of savedAnnotations) {
+      addAnnotationToIndex(annotation)
+    }
+  }
+
   const report = (kind, detail = {}) => {
     const message = JSON.stringify({ kind, managed, ...detail })
     window.ipc?.postMessage(message)
-    if (message.length <= 2048) console.log('reader event:', message)
+    if (selfTestMode && message.length <= 2048) console.log('reader event:', message)
   }
 
   document.querySelector('.topbar').addEventListener('dblclick', event => {
@@ -972,59 +1061,85 @@
     return 0
   }
 
-  function renderPanel() {
-    panelBody.replaceChildren()
-    if (panelKind === 'toc') {
-      const toc = view?.book?.toc || []
-      const coverTarget = getCoverTarget()
-      const hasCoverInToc = toc.some(item =>
-        item.href === coverTarget || /封面|cover/i.test(item.label || '')
-      )
-      if (view?.book?.sections?.length && !hasCoverInToc && !view?.isFixedLayout) {
-        const coverBtn = document.createElement('button')
-        coverBtn.className = 'toc-item'
-        if (currentSection?.current === 0 && !currentTocHref) coverBtn.classList.add('active')
-        coverBtn.textContent = '封面'
-        coverBtn.onclick = () => {
-          view?.goTo(coverTarget)
-          closePanel()
-          setChromeVisible(false)
-        }
-        panelBody.append(coverBtn)
+  function buildTocCache() {
+    const container = document.createElement('div')
+    const buttonsByHref = new Map()
+    let coverBtn = null
+    const toc = view?.book?.toc || []
+    const coverTarget = getCoverTarget()
+    const hasCoverInToc = toc.some(item =>
+      item.href === coverTarget || /封面|cover/i.test(item.label || '')
+    )
+    const frag = document.createDocumentFragment()
+    if (view?.book?.sections?.length && !hasCoverInToc && !view?.isFixedLayout) {
+      coverBtn = document.createElement('button')
+      coverBtn.className = 'toc-item'
+      coverBtn.textContent = '封面'
+      coverBtn.onclick = () => {
+        view?.goTo(coverTarget)
+        closePanel()
+        setChromeVisible(false)
       }
-      if (!toc.length && !view?.book?.sections?.length) {
-        const empty = document.createElement('div')
-        empty.className = 'panel-empty'
-        empty.textContent = '本书未提供目录。'
-        panelBody.append(empty)
-        return
-      }
+      frag.append(coverBtn)
+    }
+    if (!toc.length && !view?.book?.sections?.length) {
+      const empty = document.createElement('div')
+      empty.className = 'panel-empty'
+      empty.textContent = '本书未提供目录。'
+      frag.append(empty)
+    } else {
       const addItems = (items, depth = 0) => {
         for (const item of items || []) {
           const button = document.createElement('button')
           button.className = 'toc-item'
           if (depth === 1) button.classList.add('nested')
           else if (depth >= 2) button.classList.add('deep')
-          if (currentTocHref && item.href === currentTocHref) button.classList.add('active')
           button.textContent = item.label?.trim() || item.href || '未命名章节'
           button.onclick = () => {
             view?.goTo(item.href)
             closePanel()
             setChromeVisible(false)
           }
-          panelBody.append(button)
+          if (item.href && !buttonsByHref.has(item.href)) {
+            buttonsByHref.set(item.href, button)
+          }
+          frag.append(button)
           addItems(item.subitems, depth + 1)
         }
       }
       addItems(toc)
+    }
+    container.append(frag)
+    return { container, buttonsByHref, coverBtn, activeBtn: null }
+  }
+
+  function updateTocActive() {
+    if (!tocCache) return
+    const nextActive = currentTocHref
+      ? tocCache.buttonsByHref.get(currentTocHref) || null
+      : (currentSection?.current === 0 ? tocCache.coverBtn : null)
+    if (tocCache.activeBtn === nextActive) return
+    tocCache.activeBtn?.classList.remove('active')
+    nextActive?.classList.add('active')
+    tocCache.activeBtn = nextActive
+  }
+
+  function renderPanel() {
+    if (panelKind === 'toc') {
+      if (!tocCache) tocCache = buildTocCache()
+      updateTocActive()
+      if (panelBody.firstChild !== tocCache.container) {
+        panelBody.replaceChildren(tocCache.container)
+      }
     } else if (panelKind === 'notes') {
       if (!savedAnnotations.length) {
         const empty = document.createElement('div')
         empty.className = 'panel-empty'
         empty.textContent = '暂无高亮。\n在书页中拖动选中文字即可添加高亮。'
-        panelBody.append(empty)
+        panelBody.replaceChildren(empty)
         return
       }
+      const frag = document.createDocumentFragment()
       for (const annotation of savedAnnotations) {
         const card = document.createElement('div')
         card.className = 'note'
@@ -1069,8 +1184,11 @@
         footer.append(remove)
 
         card.append(footer)
-        panelBody.append(card)
+        frag.append(card)
       }
+      panelBody.replaceChildren(frag)
+    } else {
+      panelBody.replaceChildren()
     }
   }
 
@@ -1131,6 +1249,7 @@
   async function deleteHighlight(cfi) {
     await view?.deleteAnnotation({ value: cfi })
     savedAnnotations = savedAnnotations.filter(item => item.cfi !== cfi)
+    removeAnnotationFromIndex(cfi)
     updateNotesBadge()
     report('annotation-delete', { cfi })
     hideSelectionTools()
@@ -1154,12 +1273,14 @@
         existing.color = color
         report('annotation-color', { cfi: existing.cfi, color })
       } else {
-        savedAnnotations.push({
+        const added = {
           cfi: lastSelection.cfi,
           color,
           type: 'highlight',
           text: lastSelection.text,
-        })
+        }
+        savedAnnotations.push(added)
+        addAnnotationToIndex(added)
         report('highlight', { ...lastSelection, color })
       }
       updateNotesBadge()
@@ -1239,17 +1360,29 @@
   }
 
   window.addEventListener('resize', () => {
-    syncAppearanceUI()
-    if (!view?.isFixedLayout) {
-      view?.renderer?.setAttribute?.('margin', `${getEffectiveVerticalMargin()}px`)
-    }
+    if (resizeRaf) return
+    resizeRaf = requestAnimationFrame(() => {
+      resizeRaf = 0
+      if (appearancePopover.classList.contains('open')) {
+        syncAppearanceUI()
+      }
+      if (view?.renderer && !view.isFixedLayout) {
+        const nextMargin = `${getEffectiveVerticalMargin()}px`
+        if (nextMargin !== lastAppliedMargin) {
+          lastAppliedMargin = nextMargin
+          view.renderer.setAttribute?.('margin', nextMargin)
+        }
+      }
+    })
   })
 
   function applySettings(next, persist = false) {
     settings = { ...settings, ...next }
     if (!themePalette[settings.theme]) settings.theme = 'light'
     document.documentElement.dataset.theme = settings.theme
-    syncAppearanceUI()
+    if (appearancePopover.classList.contains('open')) {
+      syncAppearanceUI()
+    }
 
     if (view?.renderer && !view.isFixedLayout) {
       const palette = themePalette[settings.theme]
@@ -1274,12 +1407,13 @@
       view.renderer.setAttribute?.('max-inline-size', `${Math.round(settings.contentWidth)}px`)
       view.renderer.setAttribute?.('max-column-count', settings.spread === 'none' ? '1' : '2')
       view.renderer.setAttribute?.('gap', `${GAP_PERCENT}%`)
-      view.renderer.setAttribute?.('margin', `${getEffectiveVerticalMargin()}px`)
+      const nextMargin = `${getEffectiveVerticalMargin()}px`
+      lastAppliedMargin = nextMargin
+      view.renderer.setAttribute?.('margin', nextMargin)
       view.renderer.setAttribute?.('animated', '')
     }
 
     if (persist) report('settings', { settings })
-    report('settings-applied', settings)
   }
   window.applyReaderSettings = next => applySettings(next, false)
 
@@ -1574,6 +1708,7 @@
   }
 
   async function open(file, session = null) {
+    flushRelocate()
     view?.close?.()
     reader.replaceChildren()
     view = document.createElement('foliate-view')
@@ -1583,8 +1718,13 @@
     barProgress.textContent = ''
     lastSelection = undefined
     lastLocation = undefined
+    tocCache = null
+    lastAppliedMargin = null
     managed = session !== null
+    selfTestMode = Boolean(session?.selfTest)
     savedAnnotations = session?.annotations || []
+    annotationsBySection = new Map()
+    unindexedAnnotations = []
     updateNotesBadge()
     const displayTitle = session?.title || file.name
     bookTitleEl.textContent = displayTitle
@@ -1595,6 +1735,7 @@
     hideSelectionTools()
     try {
       await view.open(file)
+      rebuildAnnotationIndex()
       syncBookMetadata(file, session)
       view.history.addEventListener('index-change', updateHistoryButtons)
       updateHistoryButtons()
@@ -1615,6 +1756,7 @@
         const chapter = tocItem?.label?.trim() || null
         currentTocHref = tocItem?.href || null
         if (section) currentSection = section
+        if (panelKind === 'toc') updateTocActive()
         const pct = Math.round((fraction || 0) * 100)
         const pageLabel = loc?.total > 0 ? `${loc.current + 1} / ${loc.total}` : `${pct}%`
         quietChapter.textContent = chapter || displayTitle
@@ -1628,7 +1770,7 @@
         const location = JSON.stringify({ fraction, cfi, chapter })
         if (location === lastLocation) return
         lastLocation = location
-        report('relocate', { fraction, cfi, chapter })
+        scheduleRelocate({ fraction, cfi, chapter })
       })
       view.addEventListener('load', event => {
         const { doc, index } = event.detail
@@ -1656,9 +1798,18 @@
             }
           }
         }
-        for (const annotation of savedAnnotations) {
-          view.addAnnotation({ value: annotation.cfi, color: annotation.color, type: annotation.type })
-            .catch(error => console.warn('无法恢复高亮', error))
+        const sectionAnnotations = annotationsBySection.get(index)
+        if (sectionAnnotations?.length) {
+          for (const annotation of sectionAnnotations) {
+            view.addAnnotation({ value: annotation.cfi, color: annotation.color, type: annotation.type })
+              .catch(error => console.warn('无法恢复高亮', error))
+          }
+        }
+        if (unindexedAnnotations.length) {
+          for (const annotation of unindexedAnnotations) {
+            view.addAnnotation({ value: annotation.cfi, color: annotation.color, type: annotation.type })
+              .catch(error => console.warn('无法恢复高亮', error))
+          }
         }
         let downX = 0
         let downY = 0
@@ -1710,14 +1861,14 @@
         await view.goTo(getCoverTarget())
       }
       if (savedAnnotations.length) {
-        await Promise.all(savedAnnotations.map(annotation =>
-          view.addAnnotation({ value: annotation.cfi, color: annotation.color, type: annotation.type })
-            .catch(error => console.warn('无法恢复高亮', error))))
         report('annotations-restored', { count: savedAnnotations.length })
       }
       report('opened', { name: file.name })
       window.focus()
-      if (session?.selfTest) await runSelfTest()
+      if (session?.selfTest) {
+        await runSelfTest()
+        flushRelocate()
+      }
       if (panelKind) renderPanel()
     } catch (error) {
       quietChapter.textContent = '打开失败：' + error.message
@@ -1735,9 +1886,9 @@
   }
   report('ready')
 
-  const sessionResponse = await fetch('/session.json')
+  const sessionResponse = await fetch('session.json')
   const session = sessionResponse.ok ? await sessionResponse.json() : null
-  const response = await fetch('/book')
+  const response = await fetch('book')
   if (response.ok) {
     const fileName = session?.fileName || 'book.epub'
     const mimeType = session?.mimeType || response.headers.get('content-type') || 'application/epub+zip'

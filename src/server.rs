@@ -1,11 +1,14 @@
 use rust_embed::RustEmbed;
 use std::{
+    collections::HashMap,
+    fs::File,
     io::{Read, Write},
-    net::{TcpListener, TcpStream},
+    net::{SocketAddr, TcpListener, TcpStream},
     path::{Component, PathBuf},
     sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, OnceLock, RwLock,
+        atomic::{AtomicU64, Ordering},
+        mpsc,
     },
     thread,
     time::Duration,
@@ -15,25 +18,101 @@ use std::{
 #[folder = "foliate-js/"]
 struct FoliateAssets;
 
+const WORKER_COUNT: usize = 8;
+const STREAM_BUF_SIZE: usize = 64 * 1024;
+
+struct RegisteredBook {
+    file_path: PathBuf,
+    mime_type: &'static str,
+    session: String,
+}
+
+struct SharedServer {
+    address: SocketAddr,
+    books: Arc<RwLock<HashMap<String, RegisteredBook>>>,
+    next_token: AtomicU64,
+}
+
+static SHARED_SERVER: OnceLock<SharedServer> = OnceLock::new();
+
 pub struct ReaderServer {
     pub url: String,
-    running: Arc<AtomicBool>,
+    pub origin: String,
+    token: String,
+    books: Arc<RwLock<HashMap<String, RegisteredBook>>>,
 }
 
 impl Drop for ReaderServer {
     fn drop(&mut self) {
-        self.running.store(false, Ordering::Relaxed);
+        if let Ok(mut guard) = self.books.write() {
+            guard.remove(&self.token);
+        }
     }
 }
 
-fn serve(
-    mut stream: TcpStream,
-    book: Option<(&[u8], &str)>,
-    session: Option<&str>,
+fn write_bytes_response<W: Write>(
+    stream: &mut W,
+    status: &str,
+    mime: &str,
+    cache_control: Option<&str>,
+    body: &[u8],
 ) -> std::io::Result<()> {
-    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+    if let Some(cache) = cache_control {
+        write!(
+            stream,
+            "HTTP/1.1 {status}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nCache-Control: {cache}\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\n\r\n",
+            body.len()
+        )?;
+    } else {
+        write!(
+            stream,
+            "HTTP/1.1 {status}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\n\r\n",
+            body.len()
+        )?;
+    }
+    if !body.is_empty() {
+        stream.write_all(body)?;
+    }
+    Ok(())
+}
+
+fn stream_file_response<W: Write>(
+    stream: &mut W,
+    file_path: &PathBuf,
+    mime: &str,
+) -> std::io::Result<()> {
+    let mut file = match File::open(file_path) {
+        Ok(file) => file,
+        Err(_) => {
+            return write_bytes_response(stream, "404 Not Found", "text/plain", None, b"");
+        }
+    };
+    let len = file.metadata()?.len();
+    write!(
+        stream,
+        "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {len}\r\nCache-Control: no-store\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\n\r\n"
+    )?;
+    let mut buf = [0u8; STREAM_BUF_SIZE];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        stream.write_all(&buf[..n])?;
+    }
+    Ok(())
+}
+
+fn serve_io<R: Read, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+    books: &RwLock<HashMap<String, RegisteredBook>>,
+) -> std::io::Result<()> {
     let mut request = [0u8; 8192];
-    let length = stream.read(&mut request)?;
+    let length = reader.read(&mut request)?;
+    if length == 0 {
+        return Ok(());
+    }
     let first_line = String::from_utf8_lossy(&request[..length]);
     let path = first_line
         .lines()
@@ -44,23 +123,7 @@ fn serve(
         .next()
         .unwrap_or("/");
 
-    let (status, mime, body) = if path == "/" {
-        (
-            "200 OK",
-            "text/html; charset=utf-8",
-            include_bytes!("reader.html").to_vec(),
-        )
-    } else if path == "/book" || path == "/book.epub" {
-        match book {
-            Some((bytes, mime)) => ("200 OK", mime, bytes.to_vec()),
-            None => ("404 Not Found", "text/plain", Vec::new()),
-        }
-    } else if path == "/session.json" {
-        match session {
-            Some(session) => ("200 OK", "application/json", session.as_bytes().to_vec()),
-            None => ("404 Not Found", "text/plain", Vec::new()),
-        }
-    } else if let Some(relative) = path.strip_prefix("/foliate-js/") {
+    if let Some(relative) = path.strip_prefix("/foliate-js/") {
         let relative = PathBuf::from(relative);
         if relative
             .components()
@@ -75,69 +138,192 @@ fn serve(
                         Some("html") => "text/html; charset=utf-8",
                         _ => "application/octet-stream",
                     };
-                    ("200 OK", mime, asset.data.into_owned())
+                    return write_bytes_response(
+                        writer,
+                        "200 OK",
+                        mime,
+                        Some("public, max-age=3600"),
+                        asset.data.as_ref(),
+                    );
                 }
-                None => ("404 Not Found", "text/plain", Vec::new()),
+                None => {
+                    return write_bytes_response(
+                        writer,
+                        "404 Not Found",
+                        "text/plain",
+                        None,
+                        b"",
+                    );
+                }
             }
         } else {
-            ("403 Forbidden", "text/plain", Vec::new())
+            return write_bytes_response(writer, "403 Forbidden", "text/plain", None, b"");
         }
-    } else {
-        ("404 Not Found", "text/plain", Vec::new())
-    };
+    }
 
-    write!(
-        stream,
-        "HTTP/1.1 {status}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\n\r\n",
-        body.len()
-    )?;
-    stream.write_all(&body)
+    if let Some(rest) = path.strip_prefix("/w/") {
+        let (token, sub) = match rest.split_once('/') {
+            Some((token, sub)) => (token, sub),
+            None => (rest, ""),
+        };
+        if !token.is_empty() {
+            if sub.is_empty() {
+                let exists = books.read().is_ok_and(|guard| guard.contains_key(token));
+                if exists {
+                    return write_bytes_response(
+                        writer,
+                        "200 OK",
+                        "text/html; charset=utf-8",
+                        Some("no-store"),
+                        include_bytes!("reader.html"),
+                    );
+                }
+                return write_bytes_response(writer, "404 Not Found", "text/plain", None, b"");
+            } else if sub == "session.json" {
+                let session = books
+                    .read()
+                    .ok()
+                    .and_then(|guard| guard.get(token).map(|b| b.session.clone()));
+                return match session {
+                    Some(session) => write_bytes_response(
+                        writer,
+                        "200 OK",
+                        "application/json",
+                        Some("no-store"),
+                        session.as_bytes(),
+                    ),
+                    None => write_bytes_response(writer, "404 Not Found", "text/plain", None, b""),
+                };
+            } else if sub == "book" || sub == "book.epub" {
+                let target = books
+                    .read()
+                    .ok()
+                    .and_then(|guard| guard.get(token).map(|b| (b.file_path.clone(), b.mime_type)));
+                return match target {
+                    Some((file_path, mime)) => stream_file_response(writer, &file_path, mime),
+                    None => write_bytes_response(writer, "404 Not Found", "text/plain", None, b""),
+                };
+            }
+        }
+    }
+
+    write_bytes_response(writer, "404 Not Found", "text/plain", None, b"")
+}
+
+fn serve(
+    mut stream: TcpStream,
+    books: &RwLock<HashMap<String, RegisteredBook>>,
+) -> std::io::Result<()> {
+    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let mut reader = stream.try_clone()?;
+    serve_io(&mut reader, &mut stream, books)
+}
+
+fn shared_server() -> &'static SharedServer {
+    SHARED_SERVER.get_or_init(|| {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("无法启动本地阅读页服务器");
+        let address = listener.local_addr().expect("无法获取本地端口");
+        let books: Arc<RwLock<HashMap<String, RegisteredBook>>> =
+            Arc::new(RwLock::new(HashMap::new()));
+        let (tx, rx) = mpsc::channel::<TcpStream>();
+        let rx = Arc::new(Mutex::new(rx));
+
+        for _ in 0..WORKER_COUNT {
+            let worker_rx = rx.clone();
+            let worker_books = books.clone();
+            thread::spawn(move || {
+                loop {
+                    let stream = {
+                        let Ok(guard) = worker_rx.lock() else {
+                            break;
+                        };
+                        match guard.recv() {
+                            Ok(stream) => stream,
+                            Err(_) => break,
+                        }
+                    };
+                    if let Err(error) = serve(stream, &worker_books) {
+                        if !matches!(
+                            error.kind(),
+                            std::io::ErrorKind::BrokenPipe
+                                | std::io::ErrorKind::ConnectionReset
+                                | std::io::ErrorKind::UnexpectedEof
+                        ) {
+                            eprintln!("资源请求失败：{error}");
+                        }
+                    }
+                }
+            });
+        }
+
+        thread::spawn(move || {
+            for incoming in listener.incoming() {
+                match incoming {
+                    Ok(stream) => {
+                        if tx.send(stream).is_err() {
+                            break;
+                        }
+                    }
+                    Err(error) => eprintln!("本地连接失败：{error}"),
+                }
+            }
+        });
+
+        SharedServer {
+            address,
+            books,
+            next_token: AtomicU64::new(1),
+        }
+    })
 }
 
 pub fn start_server(
-    book: Option<(Vec<u8>, &'static str)>,
-    session: Option<String>,
+    file_path: PathBuf,
+    mime_type: &'static str,
+    session: String,
 ) -> ReaderServer {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("无法启动本地阅读页服务器");
-    listener
-        .set_nonblocking(true)
-        .expect("无法配置本地阅读页服务器");
-    let address = listener.local_addr().expect("无法获取本地端口");
-    let book = Arc::new(book);
-    let session = Arc::new(session);
-    let running = Arc::new(AtomicBool::new(true));
-    let thread_running = running.clone();
-    thread::spawn(move || {
-        while thread_running.load(Ordering::Relaxed) {
-            match listener.accept() {
-                Ok((stream, _)) => {
-                    if let Err(error) = stream.set_nonblocking(false) {
-                        eprintln!("无法配置资源连接：{error}");
-                        continue;
-                    }
-                    let book_ref = (*book)
-                        .as_ref()
-                        .map(|(bytes, mime)| (bytes.as_slice(), *mime));
-                    if let Err(error) = serve(stream, book_ref, session.as_deref()) {
-                        eprintln!("资源请求失败：{error}");
-                    }
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    thread::sleep(Duration::from_millis(50));
-                }
-                Err(error) => eprintln!("本地连接失败：{error}"),
-            }
-        }
-    });
-
-    let url = format!("http://{address}/");
+    let server = shared_server();
+    let seq = server.next_token.fetch_add(1, Ordering::Relaxed);
+    let token = format!("b{seq}");
+    if let Ok(mut guard) = server.books.write() {
+        guard.insert(
+            token.clone(),
+            RegisteredBook {
+                file_path,
+                mime_type,
+                session,
+            },
+        );
+    }
+    let origin = format!("http://{}/", server.address);
+    let url = format!("{origin}w/{token}/");
+    #[cfg(debug_assertions)]
     eprintln!("阅读页：{url}");
-    ReaderServer { url, running }
+    ReaderServer {
+        url,
+        origin,
+        token,
+        books: server.books.clone(),
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::FoliateAssets;
+    use super::{FoliateAssets, ReaderServer, RegisteredBook, serve_io};
+    use std::{
+        collections::HashMap,
+        fs,
+        io::Cursor,
+        sync::{Arc, RwLock},
+    };
+
+    fn simulate_get(path: &str, books: &RwLock<HashMap<String, RegisteredBook>>) -> String {
+        let raw = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+        let mut reader = Cursor::new(raw.into_bytes());
+        let mut writer = Vec::new();
+        serve_io(&mut reader, &mut writer, books).unwrap();
+        String::from_utf8(writer).unwrap()
+    }
 
     #[test]
     fn embeds_book_renderers() {
@@ -148,5 +334,53 @@ mod tests {
         assert!(FoliateAssets::get("fb2.js").is_some());
         assert!(FoliateAssets::get("vendor/zip.js").is_some());
         assert!(FoliateAssets::get("vendor/fflate.js").is_some());
+    }
+
+    #[test]
+    fn shared_server_streams_books_and_cleans_up_on_drop() {
+        let book_path =
+            std::env::temp_dir().join(format!("verso-srv-{}.epub", uuid::Uuid::new_v4()));
+        fs::write(&book_path, b"streamed-book-payload").unwrap();
+
+        let books = Arc::new(RwLock::new(HashMap::new()));
+        books.write().unwrap().insert(
+            "b1".to_owned(),
+            RegisteredBook {
+                file_path: book_path.clone(),
+                mime_type: "application/epub+zip",
+                session: r#"{"title":"Demo"}"#.to_owned(),
+            },
+        );
+        let handle = ReaderServer {
+            url: "http://127.0.0.1:1/w/b1/".to_owned(),
+            origin: "http://127.0.0.1:1/".to_owned(),
+            token: "b1".to_owned(),
+            books: books.clone(),
+        };
+
+        let html = simulate_get("/w/b1/", &books);
+        assert!(html.starts_with("HTTP/1.1 200 OK"));
+        assert!(html.contains("<title>Verso</title>"));
+
+        let session = simulate_get("/w/b1/session.json", &books);
+        assert!(session.starts_with("HTTP/1.1 200 OK"));
+        assert!(session.ends_with(r#"{"title":"Demo"}"#));
+
+        let book = simulate_get("/w/b1/book", &books);
+        assert!(book.starts_with("HTTP/1.1 200 OK"));
+        assert!(book.ends_with("streamed-book-payload"));
+
+        let asset = simulate_get("/foliate-js/view.js", &books);
+        assert!(asset.starts_with("HTTP/1.1 200 OK"));
+        assert!(asset.contains("Cache-Control: public, max-age=3600"));
+
+        let forbidden = simulate_get("/foliate-js/../Cargo.toml", &books);
+        assert!(forbidden.starts_with("HTTP/1.1 403 Forbidden"));
+
+        drop(handle);
+        let after_drop = simulate_get("/w/b1/book", &books);
+        assert!(after_drop.starts_with("HTTP/1.1 404 Not Found"));
+
+        let _ = fs::remove_file(&book_path);
     }
 }

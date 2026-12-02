@@ -29,9 +29,9 @@ pub fn theme_bg(theme: &str) -> u32 {
 
 impl ReaderSettings {
     pub fn load(store: &Store) -> Self {
+        let all = store.all_settings();
         let number = |key: &str, default: f32, min: f32, max: f32| {
-            store
-                .setting(key)
+            all.get(key)
                 .and_then(|value| value.parse::<f32>().ok())
                 .filter(|value| value.is_finite())
                 .unwrap_or(default)
@@ -44,61 +44,64 @@ impl ReaderSettings {
             vertical_margin: number("vertical_margin", 26.0, 12.0, 140.0),
             letter_spacing: number("letter_spacing", 0.0, 0.0, 0.1),
             paragraph_spacing: number("paragraph_spacing", 1.0, 0.5, 2.4),
-            font_family: store
-                .setting("font_family")
+            font_family: all
+                .get("font_family")
                 .filter(|family| matches!(family.as_str(), "original" | "serif" | "sans-serif"))
+                .cloned()
                 .unwrap_or_else(|| "original".to_owned()),
-            theme: store
-                .setting("theme")
+            theme: all
+                .get("theme")
                 .filter(|theme| is_valid_theme(theme))
+                .cloned()
                 .unwrap_or_else(|| "light".to_owned()),
-            spread: store
-                .setting("spread")
+            spread: all
+                .get("spread")
                 .filter(|spread| matches!(spread.as_str(), "auto" | "none"))
+                .cloned()
                 .unwrap_or_else(|| "auto".to_owned()),
         }
     }
 
     pub fn save_from_json(store: &Store, value: &Value) -> anyhow::Result<()> {
-        let save_num = |json_key: &str, db_key: &str, min: f64, max: f64| -> anyhow::Result<()> {
+        let mut pairs: Vec<(&str, String)> = Vec::with_capacity(9);
+        let mut push_num = |json_key: &str, db_key: &'static str, min: f64, max: f64| {
             if let Some(num) = value
                 .get(json_key)
                 .and_then(Value::as_f64)
                 .filter(|v| v.is_finite())
             {
                 let clamped = num.clamp(min, max);
-                store.save_setting(db_key, &format!("{clamped:.2}"))?;
+                pairs.push((db_key, format!("{clamped:.2}")));
             }
-            Ok(())
         };
-        save_num("fontSize", "font_size", 12.0, 32.0)?;
-        save_num("lineHeight", "line_height", 1.2, 2.4)?;
-        save_num("contentWidth", "content_width", 360.0, 1600.0)?;
-        save_num("verticalMargin", "vertical_margin", 12.0, 140.0)?;
-        save_num("letterSpacing", "letter_spacing", 0.0, 0.1)?;
-        save_num("paragraphSpacing", "paragraph_spacing", 0.5, 2.4)?;
+        push_num("fontSize", "font_size", 12.0, 32.0);
+        push_num("lineHeight", "line_height", 1.2, 2.4);
+        push_num("contentWidth", "content_width", 360.0, 1600.0);
+        push_num("verticalMargin", "vertical_margin", 12.0, 140.0);
+        push_num("letterSpacing", "letter_spacing", 0.0, 0.1);
+        push_num("paragraphSpacing", "paragraph_spacing", 0.5, 2.4);
         if let Some(family) = value
             .get("fontFamily")
             .and_then(Value::as_str)
             .filter(|f| matches!(*f, "original" | "serif" | "sans-serif"))
         {
-            store.save_setting("font_family", family)?;
+            pairs.push(("font_family", family.to_owned()));
         }
         if let Some(theme) = value
             .get("theme")
             .and_then(Value::as_str)
             .filter(|t| is_valid_theme(t))
         {
-            store.save_setting("theme", theme)?;
+            pairs.push(("theme", theme.to_owned()));
         }
         if let Some(spread) = value
             .get("spread")
             .and_then(Value::as_str)
             .filter(|s| matches!(*s, "auto" | "none"))
         {
-            store.save_setting("spread", spread)?;
+            pairs.push(("spread", spread.to_owned()));
         }
-        Ok(())
+        store.save_settings_batch(&pairs)
     }
 
     pub fn json(&self) -> Value {

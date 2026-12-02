@@ -5,6 +5,7 @@ use crate::{
     server::ReaderServer,
     settings::{ReaderSettings, is_valid_theme, theme_bg},
     store::Store,
+    update_history_progress,
 };
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder;
@@ -35,8 +36,10 @@ impl ReaderWindow {
         store: Rc<Store>,
         book_id: i64,
         initial_theme: String,
+        log_ipc: bool,
     ) -> Entity<Self> {
         let url = server.url.clone();
+        let origin = server.origin.clone();
         let ipc_store = store.clone();
         let async_app = cx.to_async();
         let window_handle = window.window_handle();
@@ -46,7 +49,7 @@ impl ReaderWindow {
             let weak_self: WeakEntity<Self> = cx.entity().downgrade();
             let webview = cx.new(|cx| {
                 let allowed_url = url.clone();
-                let allowed_blob_url = format!("blob:{allowed_url}");
+                let allowed_blob_url = format!("blob:{origin}");
                 let builder = wry::WebViewBuilder::new()
                     .with_url(&url)
                     .with_navigation_handler(move |next| {
@@ -56,10 +59,12 @@ impl ReaderWindow {
                     })
                     .with_ipc_handler(move |request| {
                         let body = request.body();
-                        if body.len() <= 2048 {
-                            eprintln!("[foliate-js] {body}");
-                        } else {
-                            eprintln!("[foliate-js] ({} bytes)", body.len());
+                        if log_ipc {
+                            if body.len() <= 2048 {
+                                eprintln!("[foliate-js] {body}");
+                            } else {
+                                eprintln!("[foliate-js] ({} bytes)", body.len());
+                            }
                         }
                         let Ok(message) = serde_json::from_str::<Value>(body) else {
                             return;
@@ -72,6 +77,7 @@ impl ReaderWindow {
                             .and_then(Value::as_str)
                             .filter(|cfi| cfi.starts_with("epubcfi(") && cfi.len() < 4096);
                         let mut should_refresh_history = false;
+                        let mut progress_update: Option<(f64, Option<String>)> = None;
                         let result = match message.get("kind").and_then(Value::as_str) {
                             Some("open-file") => {
                                 let app = async_app.clone();
@@ -143,7 +149,8 @@ impl ReaderWindow {
                                     .filter(|text| !text.is_empty() && text.len() < 512);
                                 match (cfi, fraction) {
                                     (Some(cfi), Some(fraction)) => {
-                                        should_refresh_history = true;
+                                        progress_update =
+                                            Some((fraction, chapter.map(str::to_owned)));
                                         ipc_store.save_progress(book_id, cfi, fraction, chapter)
                                     }
                                     _ => return,
@@ -218,6 +225,14 @@ impl ReaderWindow {
                             let app = async_app.clone();
                             app.spawn(async move |cx| {
                                 let _ = cx.update(refresh_history);
+                            })
+                            .detach();
+                        } else if let Some((fraction, chapter)) = progress_update {
+                            let app = async_app.clone();
+                            app.spawn(async move |cx| {
+                                let _ = cx.update(|cx| {
+                                    update_history_progress(book_id, fraction, chapter, cx);
+                                });
                             })
                             .detach();
                         }

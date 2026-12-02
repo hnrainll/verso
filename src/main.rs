@@ -5,9 +5,10 @@ mod reader_window;
 mod server;
 mod settings;
 mod store;
+mod thumbnail;
 
 use anyhow::Context as _;
-use book::{BookFormat, is_supported_book_path, parse_book};
+use book::{BookFormat, is_supported_book_path, parse_book_file};
 use gpui_kit::*;
 use history_view::HistoryView;
 use percent_encoding::percent_decode_str;
@@ -17,12 +18,12 @@ use server::start_server;
 use settings::ReaderSettings;
 use std::{
     cell::RefCell,
-    collections::HashMap,
-    env, fs,
+    collections::{HashMap, HashSet},
+    env,
     path::PathBuf,
     rc::Rc,
 };
-use store::{HistoryEntry, Store};
+use store::{HistoryEntry, Store, hash_file};
 
 actions!(
     verso,
@@ -44,6 +45,7 @@ struct AppState {
     store: Rc<Store>,
     history_window: Option<(AnyWindowHandle, WeakEntity<HistoryView>)>,
     open_books: HashMap<i64, AnyWindowHandle>,
+    opening_paths: HashSet<PathBuf>,
     last_error: Option<String>,
 }
 
@@ -68,6 +70,24 @@ fn refresh_history(cx: &mut App) {
         .and_then(|(_, weak)| weak.upgrade());
     if let Some(view) = target {
         view.update(cx, |history, cx| history.reload(cx));
+    }
+}
+
+fn update_history_progress(
+    book_id: i64,
+    fraction: f64,
+    chapter_title: Option<String>,
+    cx: &mut App,
+) {
+    let target = cx
+        .global::<AppState>()
+        .history_window
+        .as_ref()
+        .and_then(|(_, weak)| weak.upgrade());
+    if let Some(view) = target {
+        view.update(cx, |history, cx| {
+            history.update_progress(book_id, fraction, chapter_title, cx)
+        });
     }
 }
 
@@ -113,7 +133,6 @@ fn open_or_focus_history_window(cx: &mut App) {
 
 fn open_reader_for_entry(
     entry: HistoryEntry,
-    bytes: Vec<u8>,
     self_test: bool,
     cx: &mut App,
 ) -> anyhow::Result<()> {
@@ -171,7 +190,7 @@ fn open_reader_for_entry(
         "settings": settings.json(),
     })
     .to_string();
-    let server = start_server(Some((bytes, format.mime_type())), Some(session));
+    let server = start_server(entry.file_path.clone(), format.mime_type(), session);
     let title = entry.title.clone();
     let book_id = entry.id;
     let window_bounds = if self_test {
@@ -190,49 +209,84 @@ fn open_reader_for_entry(
         }),
         ..Default::default()
     };
+    let log_ipc = cfg!(debug_assertions) || self_test;
     let (handle, _) = gpui_kit::open_window(options, cx, move |window, cx| {
-        ReaderWindow::new(window, cx, server, store, book_id, settings.theme)
+        ReaderWindow::new(window, cx, server, store, book_id, settings.theme, log_ipc)
     })?;
     cx.global_mut::<AppState>().open_books.insert(book_id, handle);
     schedule_refresh_history(cx);
     Ok(())
 }
 
-fn open_book_path(path: PathBuf, self_test: bool, cx: &mut App) -> anyhow::Result<()> {
-    let bytes = fs::read(&path).with_context(|| format!("无法读取 {}", path.display()))?;
-    let parsed = parse_book(&path, &bytes).with_context(|| format!("无法解析 {}", path.display()))?;
-    let store = cx.global::<AppState>().store.clone();
-    let entry = store.record_open(&path, &bytes, &parsed)?;
-    open_reader_for_entry(entry, bytes, self_test, cx)
+fn show_book_errors(errors: Vec<String>, cx: &mut App) {
+    if errors.is_empty() {
+        return;
+    }
+    let message = errors.join("\n");
+    cx.defer(move |cx| {
+        if let Some(view) = cx
+            .global::<AppState>()
+            .history_window
+            .as_ref()
+            .and_then(|(_, weak)| weak.upgrade())
+        {
+            view.update(cx, |history, cx| history.set_error(Some(message), cx));
+        } else {
+            cx.global_mut::<AppState>().last_error = Some(message);
+            open_or_focus_history_window(cx);
+        }
+    });
 }
 
 fn open_book_paths(paths: Vec<PathBuf>, self_test: bool, cx: &mut App) {
-    let mut errors = Vec::new();
-    for path in paths {
-        if !is_supported_book_path(&path) {
-            continue;
-        }
-        if let Err(error) = open_book_path(path, self_test, cx) {
-            eprintln!("打开电子书失败：{error}");
-            errors.push(error.to_string());
-        }
-    }
-    if !errors.is_empty() {
-        let message = errors.join("\n");
-        cx.defer(move |cx| {
-            if let Some(view) = cx
-                .global::<AppState>()
-                .history_window
-                .as_ref()
-                .and_then(|(_, weak)| weak.upgrade())
-            {
-                view.update(cx, |history, cx| history.set_error(Some(message), cx));
-            } else {
-                cx.global_mut::<AppState>().last_error = Some(message);
-                open_or_focus_history_window(cx);
+    let mut queued = Vec::new();
+    {
+        let opening = &mut cx.global_mut::<AppState>().opening_paths;
+        for path in paths {
+            if !is_supported_book_path(&path) {
+                continue;
             }
-        });
+            if opening.insert(path.clone()) {
+                queued.push(path);
+            }
+        }
     }
+    if queued.is_empty() {
+        return;
+    }
+
+    let bg = cx.background_executor().clone();
+    cx.spawn(async move |cx| {
+        let mut errors = Vec::new();
+        for path in queued {
+            let task_path = path.clone();
+            let prepared = bg
+                .spawn(async move {
+                    let file_hash = hash_file(&task_path)?;
+                    let parsed = parse_book_file(&task_path)
+                        .with_context(|| format!("无法解析 {}", task_path.display()))?;
+                    Ok::<_, anyhow::Error>((file_hash, parsed))
+                })
+                .await;
+
+            let _ = cx.update(|cx| {
+                cx.global_mut::<AppState>().opening_paths.remove(&path);
+                let outcome = prepared.and_then(|(file_hash, parsed)| {
+                    let store = cx.global::<AppState>().store.clone();
+                    let entry = store.record_open_with_hash(&path, &file_hash, &parsed)?;
+                    open_reader_for_entry(entry, self_test, cx)
+                });
+                if let Err(error) = outcome {
+                    eprintln!("打开电子书失败：{error}");
+                    errors.push(error.to_string());
+                }
+            });
+        }
+        if !errors.is_empty() {
+            let _ = cx.update(|cx| show_book_errors(errors, cx));
+        }
+    })
+    .detach();
 }
 
 fn prompt_open_books(cx: &mut App) {
@@ -346,6 +400,7 @@ fn main() {
             store,
             history_window: None,
             open_books: HashMap::new(),
+            opening_paths: HashSet::new(),
             last_error: None,
         });
         configure_menus(cx);

@@ -3,7 +3,8 @@ use anyhow::{Context, Result, bail};
 use roxmltree::Document;
 use std::{
     cmp::Ordering,
-    io::{Cursor, Read},
+    fs::{self, File},
+    io::{Cursor, Read, Seek},
     path::Path,
 };
 use zip::ZipArchive;
@@ -183,27 +184,25 @@ fn is_comic_image(name: &str) -> bool {
     .any(|ext| lower.ends_with(ext))
 }
 
-fn parse_cbz(path: &Path, bytes: &[u8]) -> Result<BookMeta> {
-    let mut zip = ZipArchive::new(Cursor::new(bytes))?;
+fn parse_cbz_reader<R: Read + Seek>(path: &Path, reader: R) -> Result<BookMeta> {
+    let mut zip = ZipArchive::new(reader)?;
     let mut images = Vec::new();
     let mut comic_info_name = None;
 
-    for idx in 0..zip.len() {
-        let entry = zip.by_index(idx)?;
-        if entry.is_dir() {
+    for raw_name in zip.file_names() {
+        if raw_name.ends_with('/') {
             continue;
         }
-        let name = entry.name().to_owned();
         if comic_info_name.is_none()
-            && name
+            && raw_name
                 .rsplit('/')
                 .next()
                 .is_some_and(|base| base.eq_ignore_ascii_case("ComicInfo.xml"))
         {
-            comic_info_name = Some(name.clone());
+            comic_info_name = Some(raw_name.to_owned());
         }
-        if is_comic_image(&name) {
-            images.push(name);
+        if is_comic_image(raw_name) {
+            images.push(raw_name.to_owned());
         }
     }
 
@@ -341,22 +340,20 @@ fn parse_fb2_xml(path: &Path, xml: &str) -> BookMeta {
     }
 }
 
-fn parse_fbz(path: &Path, bytes: &[u8]) -> Result<BookMeta> {
-    let mut zip = ZipArchive::new(Cursor::new(bytes))?;
+fn parse_fbz_reader<R: Read + Seek>(path: &Path, reader: R) -> Result<BookMeta> {
+    let mut zip = ZipArchive::new(reader)?;
     let mut target = None;
     let mut first_file = None;
 
-    for idx in 0..zip.len() {
-        let entry = zip.by_index(idx)?;
-        if entry.is_dir() {
+    for raw_name in zip.file_names() {
+        if raw_name.ends_with('/') {
             continue;
         }
-        let name = entry.name().to_owned();
         if first_file.is_none() {
-            first_file = Some(name.clone());
+            first_file = Some(raw_name.to_owned());
         }
-        if name.to_ascii_lowercase().ends_with(".fb2") {
-            target = Some(name);
+        if raw_name.to_ascii_lowercase().ends_with(".fb2") {
+            target = Some(raw_name.to_owned());
             break;
         }
     }
@@ -376,8 +373,8 @@ fn parse_fbz(path: &Path, bytes: &[u8]) -> Result<BookMeta> {
         }))
 }
 
-fn parse_mobi(path: &Path, bytes: &[u8]) -> Result<BookMeta> {
-    let magic = bytes.get(60..68);
+fn parse_mobi(path: &Path, header: &[u8]) -> Result<BookMeta> {
+    let magic = header.get(60..68);
     if !matches!(magic, Some(b"BOOKMOBI" | b"TEXtREAd")) {
         bail!("不是有效的 MOBI / AZW3 电子书文件");
     }
@@ -388,23 +385,64 @@ fn parse_mobi(path: &Path, bytes: &[u8]) -> Result<BookMeta> {
     })
 }
 
+fn epub_meta(path: &Path, parsed: epub::Epub) -> BookMeta {
+    let title = if parsed.title.is_empty() || parsed.title == "Untitled" {
+        fallback_title(path)
+    } else {
+        parsed.title
+    };
+    BookMeta {
+        title,
+        author: parsed.author,
+        cover: parsed.cover,
+    }
+}
+
+pub fn parse_book_file(path: &Path) -> Result<BookMeta> {
+    let format = BookFormat::from_path(path).context("不支持的电子书格式")?;
+    let mut meta = match format {
+        BookFormat::Epub => epub_meta(path, epub::parse(path)?),
+        BookFormat::Cbz => parse_cbz_reader(path, File::open(path)?)?,
+        BookFormat::Fb2 => {
+            let bytes = fs::read(path)?;
+            std::str::from_utf8(&bytes)
+                .map(|xml| parse_fb2_xml(path, xml))
+                .unwrap_or_else(|_| BookMeta {
+                    title: fallback_title(path),
+                    author: String::new(),
+                    cover: None,
+                })
+        }
+        BookFormat::Fbz => parse_fbz_reader(path, File::open(path)?)?,
+        BookFormat::Mobi => {
+            let mut file = File::open(path)?;
+            let mut header = [0u8; 68];
+            let mut read = 0;
+            while read < header.len() {
+                let n = file.read(&mut header[read..])?;
+                if n == 0 {
+                    break;
+                }
+                read += n;
+            }
+            parse_mobi(path, &header[..read])?
+        }
+    };
+    if let Some(cover) = meta.cover.as_deref() {
+        if let Some(thumb) = crate::thumbnail::downscale_cover(cover, crate::thumbnail::COVER_MAX_PX)
+        {
+            meta.cover = Some(thumb);
+        }
+    }
+    Ok(meta)
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn parse_book(path: &Path, bytes: &[u8]) -> Result<BookMeta> {
     let format = BookFormat::from_path(path).context("不支持的电子书格式")?;
     match format {
-        BookFormat::Epub => {
-            let parsed = epub::parse(path)?;
-            let title = if parsed.title.is_empty() || parsed.title == "Untitled" {
-                fallback_title(path)
-            } else {
-                parsed.title
-            };
-            Ok(BookMeta {
-                title,
-                author: parsed.author,
-                cover: parsed.cover,
-            })
-        }
-        BookFormat::Cbz => parse_cbz(path, bytes),
+        BookFormat::Epub => Ok(epub_meta(path, epub::parse_reader(Cursor::new(bytes))?)),
+        BookFormat::Cbz => parse_cbz_reader(path, Cursor::new(bytes)),
         BookFormat::Fb2 => Ok(std::str::from_utf8(bytes)
             .map(|xml| parse_fb2_xml(path, xml))
             .unwrap_or_else(|_| BookMeta {
@@ -412,7 +450,7 @@ pub fn parse_book(path: &Path, bytes: &[u8]) -> Result<BookMeta> {
                 author: String::new(),
                 cover: None,
             })),
-        BookFormat::Fbz => parse_fbz(path, bytes),
+        BookFormat::Fbz => parse_fbz_reader(path, Cursor::new(bytes)),
         BookFormat::Mobi => parse_mobi(path, bytes),
     }
 }
