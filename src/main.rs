@@ -268,6 +268,7 @@ fn open_reader_for_entry(
         "location": location,
         "annotations": annotations,
         "settings": settings.json(),
+        "fontFamilies": settings::installed_font_families(),
     })
     .to_string();
     let server = start_server(entry.file_path.clone(), format.mime_type(), session);

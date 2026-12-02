@@ -1,5 +1,6 @@
 import '/foliate-js/view.js'
 import { Overlayer } from '/foliate-js/overlayer.js'
+import { typographyCSS } from '/reader-typography.mjs'
 
 const quietChapter = document.getElementById('quiet-chapter')
 const quietProgress = document.getElementById('quiet-progress')
@@ -577,12 +578,23 @@ function syncAppearanceUI() {
   document.getElementById('set-para-dec').disabled = settings.paragraphSpacing <= 0.5
   document.getElementById('set-para-inc').disabled = settings.paragraphSpacing >= 2.4
 
+  const originalTypography = settings.fontFamily === 'original'
+  if (originalTypography) {
+    for (const name of ['font', 'line', 'letter', 'para']) {
+      for (const direction of ['dec', 'inc']) {
+        document.getElementById(`set-${name}-${direction}`).disabled = true
+      }
+    }
+  }
+
   for (const card of document.querySelectorAll('[data-theme-opt]')) {
     card.classList.toggle('active', card.dataset.themeOpt === settings.theme)
   }
   for (const btn of document.querySelectorAll('[data-font-opt]')) {
     btn.classList.toggle('active', btn.dataset.fontOpt === settings.fontFamily)
   }
+  document.getElementById('installed-fonts').value = settings.fontFamily.startsWith('local:')
+    ? settings.fontFamily : ''
   for (const btn of document.querySelectorAll('[data-spread-opt]')) {
     btn.classList.toggle('active', btn.dataset.spreadOpt === settings.spread)
   }
@@ -615,23 +627,14 @@ function applySettings(next, persist = false) {
 
   if (view?.renderer && !view.isFixedLayout) {
     const palette = themePalette[settings.theme]
-    const fontRule = settings.fontFamily === 'original'
-      ? ''
-      : `html, body { font-family: ${settings.fontFamily === 'serif'
-          ? '"New York", Georgia, "Songti SC", "STSong", serif'
-          : '-apple-system, "SF Pro Text", "PingFang SC", sans-serif'} !important; }`
     const css = `html, body {
-      font-size: ${settings.fontSize}px !important;
-      line-height: ${settings.lineHeight} !important;
-      letter-spacing: ${settings.letterSpacing}em !important;
       background-color: ${palette.bg} !important;
       color: ${palette.ink} !important;
       -webkit-text-size-adjust: none;
       text-size-adjust: none;
     }
     a:any-link { color: ${palette.link} !important; }
-    ${fontRule}
-    p, li, blockquote { margin-bottom: ${settings.paragraphSpacing}em !important; }`
+    ${typographyCSS(settings)}`
     if (css !== appliedRendererState.css) {
       appliedRendererState.css = css
       view.renderer.setStyles?.(css)
@@ -827,6 +830,20 @@ for (const card of document.querySelectorAll('[data-theme-opt]')) {
 for (const btn of document.querySelectorAll('[data-font-opt]')) {
   btn.onclick = () => updateSetting({ fontFamily: btn.dataset.fontOpt })
 }
+document.getElementById('installed-fonts').onchange = event => {
+  if (event.target.value) updateSetting({ fontFamily: event.target.value })
+}
+
+function populateInstalledFonts(families, selected) {
+  const select = document.getElementById('installed-fonts')
+  select.replaceChildren(new Option('选择已安装字体…', ''))
+  const names = new Set(families || [])
+  if (selected?.startsWith('local:')) names.add(selected.slice(6))
+  for (const name of [...names].sort((a, b) => a.localeCompare(b))) {
+    const label = (families || []).includes(name) ? name : `${name}（不可用，将使用替代字体）`
+    select.add(new Option(label, `local:${name}`))
+  }
+}
 for (const btn of document.querySelectorAll('[data-spread-opt]')) {
   btn.onclick = () => updateSetting({ spread: btn.dataset.spreadOpt })
 }
@@ -1001,6 +1018,7 @@ async function open(file, session = null) {
     syncBookMetadata(file, session)
     view.history.addEventListener('index-change', updateHistoryButtons)
     updateHistoryButtons()
+    populateInstalledFonts(session?.fontFamilies, session?.settings?.fontFamily)
     applySettings(session?.settings || {}, false)
     view.addEventListener('draw-annotation', event => {
       const { draw, annotation } = event.detail

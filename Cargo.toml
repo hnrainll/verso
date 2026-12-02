@@ -6,6 +6,7 @@ description = "macOS e-book reader (EPUB, AZW3, MOBI, CBZ, FB2) with GPUI Kit an
 
 [dependencies]
 anyhow = "1"
+core-text = "21"
 dirs = "6"
 gpui-kit = { version = "0.9.0", features = ["gpui-fast"] }
 gpui-webview = { version = "0.9.0", features = ["gpui-fast"] }
