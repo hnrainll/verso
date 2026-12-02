@@ -59,13 +59,26 @@ scripts/update-foliate-js.sh <commit-or-tag-or-branch>
 
 1. 检查当前依赖与旧 lock 一致，拒绝覆盖未记录的直接修改。
 2. 在临时目录获取上游，按文件清单提取源文件。
-3. 对每份补丁执行 `git apply --check --whitespace=error`，再应用；失败明确输出补丁名和 Git 错误。不会静默跳过或留下部分应用结果。
+3. 通过 `git apply --summary` 拒绝 rename/copy 补丁，通过 `--numstat -z` 校验修改路径，再执行 `git apply --check --whitespace=error` 并应用；失败明确输出补丁名和 Git 错误。不会静默跳过或留下部分应用结果。
 4. 运行 Node.js 更新流程与解析器安全回归测试，然后将当前 `src/`、Cargo 配置和候选依赖复制到临时项目运行 `cargo test --locked`。Rust 测试嵌入的是候选资源。
 5. 再次检查依赖、lock 和补丁未在验证期间变化，才替换正式目录及两份版本记录。
 
 下载、补丁或测试失败时，正式依赖和版本记录保持原状。安装过程中遇到可捕获的
 异常会恢复旧目录及版本记录；目录与多个元数据文件的替换不构成抵御断电/强杀的文件系统事务。
-同一工作目录的更新/验证命令通过文件锁互斥。Rust 编译缓存写入 `target/`。
+同一工作目录的更新/验证命令通过 `target/foliate-js-update.lock` 互斥：锁是包含
+`PID:随机令牌` 的符号链接，创建时原子发布完整所有者信息，释放时核对令牌。
+正常结束或可捕获的 CLI 错误都会释放锁。进程被强杀后可能留下失效锁；
+脚本不会自动回收失效、空白或无法识别的锁，以免并发回收误删新持有者的锁。
+遇到这种错误，先确认该工作目录没有更新/验证进程运行，再清理错误消息中指出的锁：
+
+```sh
+readlink target/foliate-js-update.lock
+# 确认所有者进程已退出，且没有其他更新/验证任务后：
+unlink target/foliate-js-update.lock
+```
+
+锁的符号链接目标是所有权信息，并不指向实际文件；不应使用跟随链接的文件存在性检查。
+旧版普通文件锁也需要确认无任务运行后手动清理。Rust 编译缓存写入 `target/`。
 
 更新结束后审查并一起提交：`foliate-js/`、补丁及 `series`、文件清单、lock、版本说明和对应测试。
 
@@ -99,3 +112,5 @@ scripts/update-foliate-js.sh <commit-or-tag-or-branch>
 JS 测试为私有函数提供测试入口，ZIP 流式预算测试使用较小预算以避免分配数百 MB。
 MOBI 测试在可终止的 Worker 中执行，死循环会使测试失败。测试覆盖解析行为，
 不代替 WKWebView 中的排版、目录、选字及高亮验收；升级后仍应执行项目页内自测。
+锁回归测试启动独立 Node.js 进程争抢同一把锁；rename/copy 测试由真实 Git 工作副本
+生成补丁并调用 `git apply`，不手工假设 Git 的输出格式。

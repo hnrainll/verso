@@ -97,7 +97,7 @@ function makeFixture(t) {
     return out
   }
 
-  return { temp, root, upstreamDir, patchPath, lock, writeLock, commitUpstream, installedState }
+  return { temp, root, upstreamDir, patchPath, lock, writeLock, commitUpstream, installedState, git }
 }
 
 test('verify reconstructs without replacing files', t => {
@@ -204,16 +204,33 @@ test('patch cannot modify files outside the source list', t => {
   assert.deepEqual(installedState(), before)
 })
 
-test('numstat parser rejects rename/copy entries', () => {
-  assert.deepEqual(
-    vendor.parseNumstatZ(Buffer.from('1\t1\tview.js\0')),
-    ['view.js']
-  )
-  assert.throws(
-    () => vendor.parseNumstatZ(Buffer.from('0\t0\t\0old.js\0new.js\0')),
-    /rename\/copy/
-  )
+test('numstat parser reads a real Git modification patch', t => {
+  const { patchPath } = makeFixture(t)
+  const stats = execFileSync('git', ['apply', '--numstat', '-z', patchPath])
+  assert.deepEqual(vendor.parseNumstatZ(stats), ['engine.js'])
+  assert.throws(() => vendor.parseNumstatZ(Buffer.from('malformed\0')), /malformed numstat/)
 })
+
+for (const type of ['rename', 'copy']) {
+  test(`update rejects a real Git ${type} patch before applying it`, t => {
+    const { root, upstreamDir, patchPath, installedState, git } = makeFixture(t)
+    if (type === 'rename') git('mv', 'engine.js', 'moved.js')
+    else {
+      fs.copyFileSync(path.join(upstreamDir, 'engine.js'), path.join(upstreamDir, 'moved.js'))
+      git('add', 'moved.js')
+    }
+    fs.writeFileSync(patchPath,
+      git('diff', '--cached', '--binary', '--find-renames', '--find-copies', '--find-copies-harder') + '\n')
+    const summary = execFileSync('git', ['apply', '--summary', patchPath], { encoding: 'utf8' })
+    assert.match(summary, new RegExp(`^ ${type} `, 'm'))
+    // Real git apply output does not identify the operation or include its source.
+    const stats = execFileSync('git', ['apply', '--numstat', '-z', patchPath])
+    assert.deepEqual(vendor.parseNumstatZ(stats), ['moved.js'])
+    const before = installedState()
+    assert.throws(() => vendor.execute(root, 'update'), /unsupported rename\/copy/)
+    assert.deepEqual(installedState(), before)
+  })
+}
 
 test('validation-time edits block installation', t => {
   const { root, lock } = makeFixture(t)

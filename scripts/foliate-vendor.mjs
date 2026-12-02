@@ -2,7 +2,7 @@
 // Reconstruct vendored foliate-js from a pinned upstream and ordered patches.
 
 import { execFileSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -193,11 +193,11 @@ export function parseNumstatZ(buffer) {
     const firstTab = rec.indexOf('\t')
     const secondTab = firstTab >= 0 ? rec.indexOf('\t', firstTab + 1) : -1
     if (firstTab < 0 || secondTab < 0) {
-      throw new VendorError('Patch contains unsupported rename/copy or malformed numstat entry')
+      throw new VendorError('Patch contains malformed numstat entry')
     }
     const filePath = rec.slice(secondTab + 1)
     if (!filePath) {
-      throw new VendorError('Patch contains unsupported rename/copy entry')
+      throw new VendorError('Patch contains an empty numstat path')
     }
     touched.push(filePath)
   }
@@ -243,6 +243,16 @@ export function prepare(root, workspace, repo, ref) {
     const patchName = path.basename(patchPath)
     process.stdout.write(`Applying ${patchName}\n`)
     try {
+      // Unlike git diff --numstat, git apply --numstat -z reports only the
+      // destination of a rename/copy. Ask Git for its parsed summary as well.
+      const summary = run(['git', 'apply', '--summary', patchPath], {
+        cwd: stage,
+        capture: true,
+        env: { ...process.env, LC_ALL: 'C' },
+      }).toString('utf8')
+      if (/^ (?:rename|copy) /m.test(summary)) {
+        throw new VendorError('Patch contains unsupported rename/copy entry')
+      }
       const stats = run(['git', 'apply', '--numstat', '-z', patchPath], {
         cwd: stage,
         capture: true,
@@ -281,6 +291,7 @@ export function validate(root, stage, workspace) {
       '--test',
       '--test-timeout=15000',
       path.join(root, 'tests/security/vendor-workflow.test.mjs'),
+      path.join(root, 'tests/security/vendor-lock.test.mjs'),
       path.join(root, 'tests/security/foliate.test.mjs'),
     ],
     { env: { ...process.env, FOLIATE_JS_DIR: stage } }
@@ -380,36 +391,40 @@ export function execute(root, mode, ref = null, hooks = {}) {
   }
 }
 
-function acquireLock(lockPath) {
-  for (let attempt = 0; attempt < 2; attempt++) {
+export function acquireLock(lockPath) {
+  // symlink creation publishes PID + token atomically, with no empty-file
+  // window. The target is ownership metadata, not a filesystem destination.
+  const owner = `${process.pid}:${randomUUID()}`
+  try {
+    fs.symlinkSync(owner, lockPath)
+  } catch (error) {
+    if (error.code !== 'EEXIST') throw error
+    let detail = 'another foliate-js update/verification is running or ownership is unknown'
     try {
-      const fd = fs.openSync(lockPath, 'wx')
-      fs.writeFileSync(fd, `${process.pid}\n`)
-      fs.closeSync(fd)
-      return () => {
+      const existing = fs.readlinkSync(lockPath)
+      const match = /^([1-9][0-9]*):[0-9a-f-]{36}$/.exec(existing)
+      if (match) {
         try {
-          fs.unlinkSync(lockPath)
-        } catch {}
-      }
-    } catch (error) {
-      if (error.code !== 'EEXIST') throw error
-      let alive = true
-      try {
-        const pid = Number(fs.readFileSync(lockPath, 'utf8').trim())
-        if (Number.isInteger(pid) && pid > 0) {
-          process.kill(pid, 0)
-        } else {
-          alive = false
+          process.kill(Number(match[1]), 0)
+          detail = `another foliate-js update/verification is running (PID ${match[1]})`
+        } catch (probeError) {
+          if (probeError.code === 'ESRCH') {
+            detail = `stale foliate-js lock from exited PID ${match[1]}`
+          }
         }
-      } catch (probeErr) {
-        if (probeErr.code === 'ESRCH' || probeErr.code === 'ENOENT') alive = false
       }
-      if (alive || attempt === 1) {
-        throw new VendorError('another foliate-js update/verification is running')
-      }
-      try {
-        fs.unlinkSync(lockPath)
-      } catch {}
+    } catch {}
+    // Even a stale owner must not be unlinked automatically: another reaper
+    // could already have removed it and a new owner could now hold this path.
+    throw new VendorError(`${detail}; lock: ${lockPath}. `
+      + 'After confirming no update/verification is running, remove this lock manually and retry.')
+  }
+  return () => {
+    try {
+      // A delayed/repeated release must never remove a replacement owner's lock.
+      if (fs.readlinkSync(lockPath) === owner) fs.unlinkSync(lockPath)
+    } catch (error) {
+      if (error.code !== 'ENOENT' && error.code !== 'EINVAL') throw error
     }
   }
 }
@@ -440,7 +455,7 @@ function cli() {
     execute(root, mode, ref)
   } catch (error) {
     process.stderr.write(`error: ${error.message}\n`)
-    process.exit(1)
+    process.exitCode = 1
   } finally {
     releaseLock?.()
   }
