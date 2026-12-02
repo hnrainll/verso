@@ -683,6 +683,28 @@
   }
   .sel-action:hover { background: var(--hover); }
   .sel-action.danger:hover { background: rgba(239, 68, 68, 0.14); color: #ef4444; }
+  #appearance-popover { width: 420px; display: none; }
+  #appearance-popover.open { display: block; }
+  .settings-title { margin: 0 0 8px; font-size: 18px; }
+  .settings-note { font-size: 12px; color: var(--muted); line-height: 1.6; margin: 6px 0; }
+  .settings-note:empty { display: none; }
+  .settings-section { margin: 20px 0 6px; font-size: 12px; color: var(--muted); font-weight: 500; }
+  .settings-row { display: grid; grid-template-columns: 68px minmax(0, 1fr) 48px 22px; align-items: center; gap: 6px; min-height: 42px; }
+  .settings-row[hidden], .settings-value [hidden], .settings-actions[hidden] { display: none; }
+  .settings-row label { font-size: 12px; }
+  .settings-row select, .settings-row input { min-width: 0; width: 100%; font: inherit; font-size: 12px; color: var(--ink); background: var(--control-bg); border: 1px solid var(--border); border-radius: 6px; padding: 6px 4px; }
+  .settings-value { display: flex; gap: 4px; align-items: center; min-width: 0; }
+  .settings-value input { width: 66px; flex-shrink: 0; }
+  .settings-unit { font-size: 11px; color: var(--muted); }
+  .settings-source { font-size: 10px; color: var(--muted); text-align: right; }
+  .settings-inherit { background: none; color: var(--muted); border: none; font-size: 16px; cursor: pointer; }
+  .settings-inherit:disabled { opacity: .25; cursor: default; }
+  .settings-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 20px; }
+  .settings-actions button { border: 1px solid var(--border); border-radius: 6px; background: var(--control-bg); color: var(--ink); padding: 8px 12px; font-size: 12px; cursor: pointer; }
+  body.preferences-mode { overflow-y: auto; background: var(--bg); }
+  body.preferences-mode > :not(#appearance-popover) { display: none !important; }
+  body.preferences-mode #appearance-popover { display: block; position: relative; top: 0; right: auto; width: min(540px, calc(100vw - 40px)); margin: 20px auto; max-height: none; overflow: visible; background: transparent; border: none; box-shadow: none; backdrop-filter: none; }
+  body.preferences-mode .settings-row { grid-template-columns: 90px minmax(0, 1fr); }
 </style>
 
 <main id="reader"></main>
@@ -768,91 +790,7 @@
   <div id="panel-body" class="panel-body"></div>
 </aside>
 
-<div id="appearance-popover" role="dialog" aria-label="外观与排版">
-  <div class="pop-section">
-    <div class="font-size-bar">
-      <button id="set-font-dec" class="small-a" title="减小字号">A</button>
-      <span id="val-font-size" class="font-size-val">18px</span>
-      <button id="set-font-inc" class="big-a" title="增大字号">A</button>
-    </div>
-  </div>
-
-  <div class="pop-section">
-    <span class="pop-label">主题</span>
-    <div class="theme-grid">
-      <button class="theme-card" data-theme-opt="light"><span class="preview">Aa</span><span class="name">纸白</span></button>
-      <button class="theme-card" data-theme-opt="sepia"><span class="preview">Aa</span><span class="name">暖纸</span></button>
-      <button class="theme-card" data-theme-opt="gray"><span class="preview">Aa</span><span class="name">柔灰</span></button>
-      <button class="theme-card" data-theme-opt="dark"><span class="preview">Aa</span><span class="name">夜间</span></button>
-    </div>
-  </div>
-
-  <div class="pop-section">
-    <span class="pop-label">字体</span>
-    <div class="segmented" id="font-family-seg">
-      <button data-font-opt="original">原版</button>
-      <button data-font-opt="serif">宋体</button>
-      <button data-font-opt="sans-serif">黑体</button>
-    </div>
-    <select id="installed-fonts" aria-label="已安装字体">
-      <option value="">选择已安装字体…</option>
-    </select>
-    <p class="font-hint">原版保留书籍排版；选择字体后可统一字号与间距。</p>
-  </div>
-
-  <div class="pop-section">
-    <span class="pop-label">页面布局</span>
-    <div class="segmented" id="spread-seg">
-      <button data-spread-opt="auto">双页跨页</button>
-      <button data-spread-opt="none">单页居中</button>
-    </div>
-  </div>
-
-  <div class="stepper-list">
-    <div class="stepper-row">
-      <span>行距</span>
-      <div class="stepper">
-        <button id="set-line-dec">−</button>
-        <span id="val-line-height">1.65</span>
-        <button id="set-line-inc">+</button>
-      </div>
-    </div>
-    <div class="stepper-row">
-      <span>页宽</span>
-      <div class="stepper">
-        <button id="set-width-dec">−</button>
-        <span id="val-content-width">720px</span>
-        <button id="set-width-inc">+</button>
-      </div>
-    </div>
-    <div class="stepper-row">
-      <span>上下边距</span>
-      <div class="stepper">
-        <button id="set-margin-dec">−</button>
-        <span id="val-vertical-margin">26px</span>
-        <button id="set-margin-inc">+</button>
-      </div>
-    </div>
-    <div class="stepper-row">
-      <span>字距</span>
-      <div class="stepper">
-        <button id="set-letter-dec">−</button>
-        <span id="val-letter-spacing">0.00em</span>
-        <button id="set-letter-inc">+</button>
-      </div>
-    </div>
-    <div class="stepper-row">
-      <span>段距</span>
-      <div class="stepper">
-        <button id="set-para-dec">−</button>
-        <span id="val-para-spacing">1.0em</span>
-        <button id="set-para-inc">+</button>
-      </div>
-    </div>
-  </div>
-
-  <button id="btn-reset-settings" class="pop-reset">恢复默认排版</button>
-</div>
+<div id="appearance-popover" role="dialog" aria-label="阅读设置"></div>
 
 <div id="selection-tools"></div>
 

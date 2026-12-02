@@ -178,6 +178,9 @@ fn serve_io<R: Read, W: Write>(
         }
     }
 
+    if path == "/reader-settings.mjs" {
+        return write_bytes_response(writer, "200 OK", "text/javascript; charset=utf-8", Some("public, max-age=3600"), None, include_bytes!("reader-settings.mjs"));
+    }
     if path == "/reader-typography.mjs" {
         return write_bytes_response(
             writer,
@@ -483,7 +486,7 @@ mod tests {
         let typography = simulate_get("/reader-typography.mjs", &books);
         assert!(typography.starts_with("HTTP/1.1 200 OK"));
         assert!(typography.contains("Content-Type: text/javascript; charset=utf-8"));
-        assert!(typography.contains("export function typographyCSS"));
+        assert!(typography.contains("export function applyTypography"));
         assert!(reader_js.starts_with("HTTP/1.1 200 OK"));
         assert!(reader_js.contains("Content-Type: text/javascript; charset=utf-8"));
         assert!(reader_js.contains("Cache-Control: public, max-age=3600"));

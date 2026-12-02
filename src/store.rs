@@ -170,6 +170,10 @@ impl Store {
             CREATE TABLE IF NOT EXISTS settings (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS book_settings (
+                book_id INTEGER PRIMARY KEY REFERENCES reading_history(id) ON DELETE CASCADE,
+                value TEXT NOT NULL
             );",
         )?;
         let has_hidden: bool = conn
@@ -583,6 +587,16 @@ impl Store {
             map.insert(k, v);
         }
         map
+    }
+
+    pub fn book_settings(&self, book_id: i64) -> anyhow::Result<Option<String>> {
+        use rusqlite::OptionalExtension;
+        Ok(self.conn.query_row("SELECT value FROM book_settings WHERE book_id=?1", [book_id], |r| r.get(0)).optional()?)
+    }
+
+    pub fn save_book_settings(&self, book_id: i64, value: &str) -> Result<()> {
+        self.conn.execute("INSERT INTO book_settings(book_id,value) VALUES(?1,?2) ON CONFLICT(book_id) DO UPDATE SET value=excluded.value", params![book_id, value])?;
+        Ok(())
     }
 
     #[cfg_attr(not(test), allow(dead_code))]

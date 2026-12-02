@@ -3,7 +3,7 @@ use crate::{
     book::decode_base64,
     open_book_paths, open_or_focus_history_window, prompt_open_books,
     server::ReaderServer,
-    settings::{ReaderSettings, is_valid_theme, theme_bg},
+    settings::{ReadingPreferences, theme_bg},
     store::Store,
     thumbnail, update_history_metadata, update_history_progress,
 };
@@ -72,6 +72,7 @@ pub struct ReaderWindow {
     webview: Entity<WebView>,
     focus_handle: FocusHandle,
     theme: String,
+    book_id: i64,
     _server: ReaderServer,
 }
 
@@ -160,6 +161,32 @@ impl ReaderWindow {
                                 .detach();
                                 return;
                             }
+                            Some("show-preferences") => {
+                                let app = async_app.clone();
+                                app.spawn(async move |cx| {
+                                    let _ = cx.update(crate::open_preferences);
+                                })
+                                .detach();
+                                return;
+                            }
+                            Some("self-test-complete") => {
+                                let app = async_app.clone();
+                                app.spawn(async move |cx| {
+                                    let _ = cx.update(|cx| {
+                                        let state = cx.global_mut::<AppState>();
+                                        let completed = state.pending_self_tests.remove(&book_id);
+                                        if completed
+                                            && state.self_test_mode
+                                            && state.pending_self_tests.is_empty()
+                                            && state.opening_paths.is_empty()
+                                        {
+                                            crate::open_preferences(cx);
+                                        }
+                                    });
+                                })
+                                .detach();
+                                return;
+                            }
                             Some("window-double-click") => {
                                 let app = async_app.clone();
                                 app.spawn(async move |cx| {
@@ -172,41 +199,61 @@ impl ReaderWindow {
                                 .detach();
                                 return;
                             }
-                            Some("settings") => match message.get("settings") {
-                                Some(settings) => {
-                                    if let Some(next_theme) = settings
-                                        .get("theme")
-                                        .and_then(Value::as_str)
-                                        .filter(|t| is_valid_theme(t))
-                                        .map(str::to_owned)
-                                    {
-                                        let app = async_app.clone();
-                                        let weak = weak_self.clone();
-                                        app.spawn(async move |cx| {
-                                            let _ = cx.update(|cx| {
-                                                if let Some(entity) = weak.upgrade() {
-                                                    entity.update(cx, |this, cx| {
-                                                        if this.theme != next_theme {
-                                                            this.theme = next_theme;
-                                                            cx.notify();
-                                                        }
+                            Some("settings") => {
+                                let Some(patch) = message.get("patch") else {
+                                    return;
+                                };
+                                let result = ReadingPreferences::save_patch(
+                                    &ipc_store,
+                                    if book_id == 0 { None } else { Some(book_id) },
+                                    patch,
+                                );
+                                let app = async_app.clone();
+                                let error = result.as_ref().err().map(ToString::to_string);
+                                let weak = weak_self.clone();
+                                app.spawn(async move |cx| {
+                                    let _ = cx.update(|cx| {
+                                        crate::refresh_reading_preferences(cx);
+                                        if let Some(error) = error {
+                                            if let Some(entity) = weak.upgrade() {
+                                                entity.update(cx, |this, cx| {
+                                                    let script = format!(
+                                                        "window.readingSettingsError?.({})",
+                                                        serde_json::json!(error)
+                                                    );
+                                                    this.webview.update(cx, |view, _| {
+                                                        let _ = view.raw().evaluate_script(&script);
                                                     });
-                                                }
+                                                });
+                                            }
+                                        }
+                                    });
+                                })
+                                .detach();
+                                result
+                            }
+                            Some("preferences-ready") => {
+                                let app = async_app.clone();
+                                let weak = weak_self.clone();
+                                app.spawn(async move |cx| {
+                                    let _ = cx.update(|cx| {
+                                        if let Some(entity) = weak.upgrade() {
+                                            entity.update(cx, |this, cx| {
+                                                this.refresh_preferences(cx)
                                             });
-                                        })
-                                        .detach();
-                                    }
-                                    ReaderSettings::save_from_json(&ipc_store, settings)
-                                }
-                                None => return,
-                            },
+                                        }
+                                    });
+                                })
+                                .detach();
+                                return;
+                            }
                             Some("relocate") => {
-                                let fraction =
-                                    message.get("fraction").and_then(Value::as_f64).filter(
-                                        |fraction| {
-                                            fraction.is_finite() && (0.0..=1.0).contains(fraction)
-                                        },
-                                    );
+                                let fraction = message
+                                    .get("fraction")
+                                    .and_then(Value::as_f64)
+                                    .filter(|fraction| {
+                                        fraction.is_finite() && (0.0..=1.0).contains(fraction)
+                                    });
                                 let chapter = message
                                     .get("chapter")
                                     .and_then(Value::as_str)
@@ -306,7 +353,9 @@ impl ReaderWindow {
                                                     }
                                                 }
                                                 Ok(false) => {}
-                                                Err(error) => eprintln!("保存阅读数据失败：{error}"),
+                                                Err(error) => {
+                                                    eprintln!("保存阅读数据失败：{error}")
+                                                }
                                             }
                                         });
                                     })
@@ -357,9 +406,25 @@ impl ReaderWindow {
                 webview,
                 focus_handle,
                 theme: initial_theme,
+                book_id,
                 _server: server,
             }
         })
+    }
+
+    pub fn refresh_preferences(&mut self, cx: &mut Context<Self>) {
+        let store = cx.global::<AppState>().store.clone();
+        if let Ok(snapshot) = ReadingPreferences::snapshot(&store, self.book_id) {
+            self.theme = snapshot["effective"]["theme"]
+                .as_str()
+                .unwrap_or("light")
+                .to_owned();
+            let script = format!("window.receiveReadingPreferences?.({snapshot})");
+            self.webview.update(cx, |view, _| {
+                let _ = view.raw().evaluate_script(&script);
+            });
+            cx.notify();
+        }
     }
 
     fn send(&self, command: &str, cx: &mut Context<Self>) {
@@ -432,7 +497,10 @@ mod tests {
             "http://127.0.0.1:45678/w/other_token/",
             expected
         ));
-        assert!(!is_trusted_ipc_source("https://attacker.example/", expected));
+        assert!(!is_trusted_ipc_source(
+            "https://attacker.example/",
+            expected
+        ));
         assert!(!is_trusted_ipc_source("about:blank", expected));
     }
 

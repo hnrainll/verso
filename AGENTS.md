@@ -10,7 +10,9 @@
 - `src/history_view.rs`：最近阅读窗口（`HistoryView`）UI 与交互。
 - `src/reader_window.rs`：多窗口阅读器（`ReaderWindow`）与 WebView IPC 消息处理（含 `foliate-js` 元数据/封面回传）。
 - `src/server.rs`：loopback 本地资源 HTTP 服务与内嵌 `foliate-js/` 资源。
-- `src/settings.rs`：阅读排版与主题设置模型（`ReaderSettings`）及校验。
+- `src/settings.rs`：阅读默认与本书覆盖设置（`ReadingPreferences`）、校验及旧版设置迁移。
+- `src/reader-settings.mjs`：独立阅读默认窗口与本书阅读面板共用的设置控件。
+- `src/reader-typography.mjs`：原书样式快照、相对字号缩放与独立排版覆盖。
 - `src/reader.html`：目录、翻页、选字、高亮与阅读设置的网页端交互。
 - `src/book.rs`：多格式识别（EPUB / MOBI / AZW3 / CBZ / FB2 / FBZ）与元数据/封面解析调度。
 - `src/epub.rs`：EPUB OPF 标题、作者与封面解析，实际排版由 `foliate-js` 负责。

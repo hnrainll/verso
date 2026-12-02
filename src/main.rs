@@ -15,7 +15,7 @@ use percent_encoding::percent_decode_str;
 use reader_window::ReaderWindow;
 use serde_json::{Value, json};
 use server::start_server;
-use settings::ReaderSettings;
+use settings::ReadingPreferences;
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
@@ -38,6 +38,7 @@ actions!(
         ToggleNotes,
         ToggleAppearance,
         ToggleFullscreen,
+        ShowPreferences,
     ]
 );
 
@@ -89,9 +90,66 @@ struct AppState {
     open_books: OpenBookRegistry<AnyWindowHandle>,
     opening_paths: HashSet<PathBuf>,
     last_error: Option<String>,
+    preferences_window: Option<AnyWindowHandle>,
+    reader_views: Vec<WeakEntity<ReaderWindow>>,
+    self_test_mode: bool,
+    pending_self_tests: HashSet<i64>,
 }
 
 impl Global for AppState {}
+
+fn refresh_reading_preferences(cx: &mut App) {
+    let views = cx.global::<AppState>().reader_views.clone();
+    for weak in views {
+        if let Some(view) = weak.upgrade() {
+            view.update(cx, |view, cx| view.refresh_preferences(cx));
+        }
+    }
+    cx.global_mut::<AppState>()
+        .reader_views
+        .retain(|weak| weak.upgrade().is_some());
+}
+
+fn open_preferences(cx: &mut App) {
+    if let Some(handle) = cx.global::<AppState>().preferences_window {
+        if cx.windows().contains(&handle)
+            && handle
+                .update(cx, |_, window, _| window.activate_window())
+                .is_ok()
+        {
+            return;
+        }
+    }
+    let store = cx.global::<AppState>().store.clone();
+    let defaults = ReadingPreferences::defaults(&store);
+    let theme = defaults["theme"].as_str().unwrap_or("light").to_owned();
+    let self_test = cx.global::<AppState>().self_test_mode;
+    let session = json!({"preferences":true,"selfTest":self_test,"preferencesState":{"defaults":defaults,"overrides":{},"effective":defaults},"fontFamilies":settings::installed_font_families()});
+    let server = start_server(
+        PathBuf::new(),
+        "application/octet-stream",
+        session.to_string(),
+    );
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::centered(size(px(620.), px(780.)), cx)),
+        titlebar: Some(TitlebarOptions {
+            title: Some("阅读默认设置".into()),
+            appears_transparent: true,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    match gpui_kit::open_window(options, cx, move |window, cx| {
+        ReaderWindow::new(window, cx, server, store, 0, theme, self_test)
+    }) {
+        Ok((handle, view)) => {
+            let state = cx.global_mut::<AppState>();
+            state.preferences_window = Some(handle);
+            state.reader_views.push(view.downgrade());
+        }
+        Err(error) => eprintln!("无法打开阅读默认设置：{error}"),
+    }
+}
 
 fn file_url_to_path(raw: &str) -> Option<PathBuf> {
     let path = if let Some(rest) = raw.strip_prefix("file://") {
@@ -209,9 +267,7 @@ fn open_or_focus_history_window(cx: &mut App) {
         }),
         ..Default::default()
     };
-    match gpui_kit::open_window(options, cx, move |_, cx| {
-        HistoryView::new(store, error, cx)
-    }) {
+    match gpui_kit::open_window(options, cx, move |_, cx| HistoryView::new(store, error, cx)) {
         Ok((handle, entity)) => {
             cx.global_mut::<AppState>().history_window = Some((handle, entity.downgrade()));
         }
@@ -219,11 +275,7 @@ fn open_or_focus_history_window(cx: &mut App) {
     }
 }
 
-fn open_reader_for_entry(
-    entry: HistoryEntry,
-    self_test: bool,
-    cx: &mut App,
-) -> anyhow::Result<()> {
+fn open_reader_for_entry(entry: HistoryEntry, self_test: bool, cx: &mut App) -> anyhow::Result<()> {
     if !self_test && activate_open_book_by_id(entry.id, cx) {
         return Ok(());
     }
@@ -250,7 +302,11 @@ fn open_reader_for_entry(
         }
         _ => None,
     };
-    let settings = ReaderSettings::load(&store);
+    let preferences = ReadingPreferences::snapshot(&store, entry.id)?;
+    let initial_theme = preferences["effective"]["theme"]
+        .as_str()
+        .unwrap_or("light")
+        .to_owned();
     let format = BookFormat::from_path(&entry.file_path).unwrap_or(BookFormat::Epub);
     let file_name = entry
         .file_path
@@ -267,7 +323,7 @@ fn open_reader_for_entry(
         "selfTest": self_test,
         "location": location,
         "annotations": annotations,
-        "settings": settings.json(),
+        "preferencesState": preferences,
         "fontFamilies": settings::installed_font_families(),
     })
     .to_string();
@@ -292,9 +348,17 @@ fn open_reader_for_entry(
     };
     let log_ipc = cfg!(debug_assertions) || self_test;
     let canonical_path = normalize_path(&entry.file_path);
-    let (handle, _) = gpui_kit::open_window(options, cx, move |window, cx| {
-        ReaderWindow::new(window, cx, server, store, book_id, settings.theme, log_ipc)
+    let (handle, view) = gpui_kit::open_window(options, cx, move |window, cx| {
+        ReaderWindow::new(window, cx, server, store, book_id, initial_theme, log_ipc)
     })?;
+    cx.global_mut::<AppState>()
+        .reader_views
+        .push(view.downgrade());
+    if self_test {
+        cx.global_mut::<AppState>()
+            .pending_self_tests
+            .insert(book_id);
+    }
     cx.global_mut::<AppState>()
         .open_books
         .insert(book_id, canonical_path, handle);
@@ -399,6 +463,7 @@ fn configure_menus(cx: &mut App) {
         KeyBinding::new("cmd-shift-o", ShowHistory, None),
         KeyBinding::new("cmd-w", CloseWindow, None),
         KeyBinding::new("cmd-q", QuitApp, None),
+        KeyBinding::new("cmd-,", ShowPreferences, None),
         KeyBinding::new("left", PrevPage, Some("ReaderWindow")),
         KeyBinding::new("up", PrevPage, Some("ReaderWindow")),
         KeyBinding::new("pageup", PrevPage, Some("ReaderWindow")),
@@ -414,6 +479,7 @@ fn configure_menus(cx: &mut App) {
     ]);
     cx.on_action(|_: &OpenFile, cx| prompt_open_books(cx));
     cx.on_action(|_: &ShowHistory, cx| cx.defer(open_or_focus_history_window));
+    cx.on_action(|_: &ShowPreferences, cx| cx.defer(open_preferences));
     cx.on_action(|_: &CloseWindow, cx| {
         cx.defer(|cx| {
             if let Some(window) = cx.active_window() {
@@ -423,7 +489,11 @@ fn configure_menus(cx: &mut App) {
     });
     cx.on_action(|_: &QuitApp, cx| cx.quit());
     cx.set_menus(vec![
-        Menu::new("Verso").items([MenuItem::action("退出 Verso", QuitApp)]),
+        Menu::new("Verso").items([
+            MenuItem::action("阅读默认设置…", ShowPreferences),
+            MenuItem::separator(),
+            MenuItem::action("退出 Verso", QuitApp),
+        ]),
         Menu::new("文件").items([
             MenuItem::action("打开电子书…", OpenFile),
             MenuItem::action("最近阅读", ShowHistory),
@@ -491,6 +561,10 @@ fn main() {
             open_books: OpenBookRegistry::new(),
             opening_paths: HashSet::new(),
             last_error: None,
+            preferences_window: None,
+            reader_views: Vec::new(),
+            self_test_mode: self_test,
+            pending_self_tests: HashSet::new(),
         });
         configure_menus(cx);
         *async_handle.borrow_mut() = Some(cx.to_async());
@@ -560,7 +634,10 @@ mod tests {
         let relocated_a = PathBuf::from("/books/moved/a.epub");
         reg.insert(1, relocated_a.clone(), 303);
         let live_new = |h: u32| h == 202 || h == 303;
-        assert_eq!(reg.get_live_by_path(Path::new("/books/a.epub"), live_new), None);
+        assert_eq!(
+            reg.get_live_by_path(Path::new("/books/a.epub"), live_new),
+            None
+        );
         assert_eq!(reg.get_live_by_path(&relocated_a, live_new), Some((1, 303)));
         assert_eq!(reg.get_live_by_id(1, live_new), Some(303));
     }

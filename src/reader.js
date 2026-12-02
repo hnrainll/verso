@@ -1,6 +1,7 @@
 import '/foliate-js/view.js'
 import { Overlayer } from '/foliate-js/overlayer.js'
-import { typographyCSS } from '/reader-typography.mjs'
+import { applyTypography } from '/reader-typography.mjs'
+import { factorySettings, publisherPatch, resolveSettings, createSettingsPanel } from '/reader-settings.mjs'
 
 const quietChapter = document.getElementById('quiet-chapter')
 const quietProgress = document.getElementById('quiet-progress')
@@ -26,17 +27,13 @@ const navForward = document.getElementById('nav-forward')
 
 const colors = ['#FFE066', '#86EFAC', '#93C5FD', '#F9A8D4', '#FCA5A5']
 const GAP_PERCENT = 3
-const defaultSettings = {
-  fontSize: 18,
-  lineHeight: 1.65,
-  contentWidth: 760,
-  verticalMargin: 26,
-  letterSpacing: 0,
-  paragraphSpacing: 1,
-  fontFamily: 'original',
-  theme: 'light',
-  spread: 'auto',
-}
+const defaultSettings = factorySettings
+let readingDefaults = { ...factorySettings }
+let bookOverrides = {}
+let preferencesMode = false
+let settingsPanel
+let lastPreferencesAcknowledgement = 0
+
 const themePalette = {
   light: { bg: '#ffffff', ink: '#1d1d1f', link: '#0066cc' },
   sepia: { bg: '#f8f1e3', ink: '#3b2f23', link: '#9a5216' },
@@ -185,11 +182,13 @@ function hideSelectionTools() {
 }
 
 function closeAppearance() {
+  if (preferencesMode) return
   appearancePopover.classList.remove('open')
   btnAppearance.classList.remove('active')
 }
 
 function toggleAppearance() {
+  if (preferencesMode) return
   const opening = !appearancePopover.classList.contains('open')
   if (opening) {
     setChromeVisible(true)
@@ -552,53 +551,34 @@ function getEffectiveVerticalMargin() {
 }
 
 function syncAppearanceUI() {
-  const minW = getMinContentWidth()
-  const maxW = getMaxContentWidth()
-  const effW = getEffectiveContentWidth()
-  const maxM = getMaxVerticalMargin()
-  const effM = getEffectiveVerticalMargin()
-
-  document.getElementById('val-font-size').textContent = `${Math.round(settings.fontSize)}px`
-  document.getElementById('val-line-height').textContent = settings.lineHeight.toFixed(2)
-  document.getElementById('val-content-width').textContent = `${effW}px`
-  document.getElementById('val-vertical-margin').textContent = `${effM}px`
-  document.getElementById('val-letter-spacing').textContent = `${settings.letterSpacing.toFixed(2)}em`
-  document.getElementById('val-para-spacing').textContent = `${settings.paragraphSpacing.toFixed(1)}em`
-
-  document.getElementById('set-font-dec').disabled = settings.fontSize <= 12
-  document.getElementById('set-font-inc').disabled = settings.fontSize >= 32
-  document.getElementById('set-line-dec').disabled = settings.lineHeight <= 1.2
-  document.getElementById('set-line-inc').disabled = settings.lineHeight >= 2.4
-  document.getElementById('set-width-dec').disabled = effW <= minW
-  document.getElementById('set-width-inc').disabled = effW >= maxW
-  document.getElementById('set-margin-dec').disabled = effM <= 12
-  document.getElementById('set-margin-inc').disabled = effM >= maxM
-  document.getElementById('set-letter-dec').disabled = settings.letterSpacing <= 0
-  document.getElementById('set-letter-inc').disabled = settings.letterSpacing >= 0.1
-  document.getElementById('set-para-dec').disabled = settings.paragraphSpacing <= 0.5
-  document.getElementById('set-para-inc').disabled = settings.paragraphSpacing >= 2.4
-
-  const originalTypography = settings.fontFamily === 'original'
-  if (originalTypography) {
-    for (const name of ['font', 'line', 'letter', 'para']) {
-      for (const direction of ['dec', 'inc']) {
-        document.getElementById(`set-${name}-${direction}`).disabled = true
-      }
-    }
-  }
-
-  for (const card of document.querySelectorAll('[data-theme-opt]')) {
-    card.classList.toggle('active', card.dataset.themeOpt === settings.theme)
-  }
-  for (const btn of document.querySelectorAll('[data-font-opt]')) {
-    btn.classList.toggle('active', btn.dataset.fontOpt === settings.fontFamily)
-  }
-  document.getElementById('installed-fonts').value = settings.fontFamily.startsWith('local:')
-    ? settings.fontFamily : ''
-  for (const btn of document.querySelectorAll('[data-spread-opt]')) {
-    btn.classList.toggle('active', btn.dataset.spreadOpt === settings.spread)
-  }
+  settingsPanel?.render({ defaults: readingDefaults, overrides: bookOverrides, effective: settings,
+    fixedLayout: Boolean(view?.isFixedLayout) })
 }
+
+function mountSettings(session) {
+  preferencesMode = Boolean(session?.preferences)
+  readingDefaults = { ...factorySettings, ...session?.preferencesState?.defaults }
+  bookOverrides = { ...session?.preferencesState?.overrides }
+  settingsPanel = createSettingsPanel(appearancePopover, {
+    defaultsMode: preferencesMode, fonts: session?.fontFamilies || [], onPatch: updateSetting,
+  })
+  applySettings(resolveSettings(readingDefaults, bookOverrides))
+  syncAppearanceUI()
+  // Reconcile changes made in another window while this session was loading.
+  if (!selfTestMode) report('preferences-ready')
+}
+window.receiveReadingPreferences = snapshot => {
+  lastPreferencesAcknowledgement = performance.now()
+  readingDefaults = { ...factorySettings, ...snapshot.defaults }
+  bookOverrides = preferencesMode ? {} : snapshot.overrides
+  applySettings(resolveSettings(readingDefaults, bookOverrides))
+  settingsPanel?.saved()
+  syncAppearanceUI()
+  if (selfTestMode && !preferencesMode) report('self-test-defaults-received', {
+    defaultFont: readingDefaults.fontFamily, bookFont: settings.fontFamily, overrides: bookOverrides,
+  })
+}
+window.readingSettingsError = error => settingsPanel?.error(`保存失败：${error}`)
 
 window.addEventListener('resize', () => {
   if (resizeRaf) return
@@ -617,28 +597,16 @@ window.addEventListener('resize', () => {
   })
 })
 
-function applySettings(next, persist = false) {
+function applySettings(next) {
   settings = { ...settings, ...next }
   if (!themePalette[settings.theme]) settings.theme = 'light'
   document.documentElement.dataset.theme = settings.theme
-  if (appearancePopover.classList.contains('open')) {
-    syncAppearanceUI()
-  }
 
   if (view?.renderer && !view.isFixedLayout) {
     const palette = themePalette[settings.theme]
-    const css = `html, body {
-      background-color: ${palette.bg} !important;
-      color: ${palette.ink} !important;
-      -webkit-text-size-adjust: none;
-      text-size-adjust: none;
-    }
-    a:any-link { color: ${palette.link} !important; }
-    ${typographyCSS(settings)}`
-    if (css !== appliedRendererState.css) {
-      appliedRendererState.css = css
-      view.renderer.setStyles?.(css)
-    }
+    for (const { doc } of view.renderer.getContents?.() || []) applyTypography(doc, settings, palette)
+    // Paginator expands and restores its reading anchor after document styles change.
+    view.renderer.setStyles?.('')
     const nextWidth = `${Math.round(settings.contentWidth)}px`
     if (nextWidth !== appliedRendererState.maxInlineSize) {
       appliedRendererState.maxInlineSize = nextWidth
@@ -665,18 +633,24 @@ function applySettings(next, persist = false) {
     }
   }
 
-  if (persist) report('settings', { settings })
+  syncAppearanceUI()
 }
 window.applyReaderSettings = next => applySettings(next, false)
 
 function updateSetting(patch) {
-  applySettings(patch, true)
+  if (preferencesMode) readingDefaults = { ...readingDefaults, ...patch }
+  else for (const [key, value] of Object.entries(patch)) {
+    if (value === null) delete bookOverrides[key]
+    else bookOverrides[key] = value
+  }
+  applySettings(resolveSettings(readingDefaults, bookOverrides))
+  report('settings', { patch })
 }
 
 function isEditableTarget(target) {
   if (!target || !target.tagName) return false
   const tag = target.tagName.toLowerCase()
-  return tag === 'input' || tag === 'textarea' || target.isContentEditable
+  return tag === 'input' || tag === 'textarea' || tag === 'select' || target.isContentEditable
 }
 
 function handleKeydown(event) {
@@ -781,142 +755,49 @@ document.addEventListener('mousedown', event => {
   }
 })
 
-// Appearance controls
-document.getElementById('set-font-dec').onclick = () =>
-  updateSetting({ fontSize: Math.max(12, settings.fontSize - 1) })
-document.getElementById('set-font-inc').onclick = () =>
-  updateSetting({ fontSize: Math.min(32, settings.fontSize + 1) })
-document.getElementById('set-line-dec').onclick = () =>
-  updateSetting({ lineHeight: Math.max(1.2, +(settings.lineHeight - 0.1).toFixed(2)) })
-document.getElementById('set-line-inc').onclick = () =>
-  updateSetting({ lineHeight: Math.min(2.4, +(settings.lineHeight + 0.1).toFixed(2)) })
-document.getElementById('set-width-dec').onclick = () => {
-  const minW = getMinContentWidth()
-  const current = getEffectiveContentWidth()
-  if (current <= minW) return
-  updateSetting({ contentWidth: Math.max(minW, current - 40) })
-}
-document.getElementById('set-width-inc').onclick = () => {
-  const maxW = getMaxContentWidth()
-  const current = getEffectiveContentWidth()
-  if (current >= maxW) return
-  updateSetting({ contentWidth: Math.min(maxW, current + 40) })
-}
-document.getElementById('set-margin-dec').onclick = () => {
-  const current = getEffectiveVerticalMargin()
-  if (current <= 12) return
-  updateSetting({ verticalMargin: Math.max(12, current - 6) })
-}
-document.getElementById('set-margin-inc').onclick = () => {
-  const maxM = getMaxVerticalMargin()
-  const current = getEffectiveVerticalMargin()
-  if (current >= maxM) return
-  updateSetting({ verticalMargin: Math.min(maxM, current + 6) })
-}
-document.getElementById('set-letter-dec').onclick = () =>
-  updateSetting({ letterSpacing: Math.max(0, +(settings.letterSpacing - 0.01).toFixed(2)) })
-document.getElementById('set-letter-inc').onclick = () =>
-  updateSetting({ letterSpacing: Math.min(0.1, +(settings.letterSpacing + 0.01).toFixed(2)) })
-document.getElementById('set-para-dec').onclick = () =>
-  updateSetting({ paragraphSpacing: Math.max(0.5, +(settings.paragraphSpacing - 0.1).toFixed(1)) })
-document.getElementById('set-para-inc').onclick = () =>
-  updateSetting({ paragraphSpacing: Math.min(2.4, +(settings.paragraphSpacing + 0.1).toFixed(1)) })
-document.getElementById('btn-reset-settings').onclick = () =>
-  updateSetting({ ...defaultSettings })
-
-for (const card of document.querySelectorAll('[data-theme-opt]')) {
-  card.onclick = () => updateSetting({ theme: card.dataset.themeOpt })
-}
-for (const btn of document.querySelectorAll('[data-font-opt]')) {
-  btn.onclick = () => updateSetting({ fontFamily: btn.dataset.fontOpt })
-}
-document.getElementById('installed-fonts').onchange = event => {
-  if (event.target.value) updateSetting({ fontFamily: event.target.value })
-}
-
-function populateInstalledFonts(families, selected) {
-  const select = document.getElementById('installed-fonts')
-  select.replaceChildren(new Option('选择已安装字体…', ''))
-  const names = new Set(families || [])
-  if (selected?.startsWith('local:')) names.add(selected.slice(6))
-  for (const name of [...names].sort((a, b) => a.localeCompare(b))) {
-    const label = (families || []).includes(name) ? name : `${name}（不可用，将使用替代字体）`
-    select.add(new Option(label, `local:${name}`))
-  }
-}
-for (const btn of document.querySelectorAll('[data-spread-opt]')) {
-  btn.onclick = () => updateSetting({ spread: btn.dataset.spreadOpt })
-}
-
 async function runTypographySelfTest(doc) {
   const previous = { ...settings }
-  const probe = doc.createElement('div')
-  probe.style.cssText = 'position:absolute;visibility:hidden;pointer-events:none'
-  probe.innerHTML = '<span style="font-family:Georgia;font-size:12px">Aa</span>'
-    + '<span style="font-family:Arial;font-size:30px">Bb</span>'
-  doc.body.append(probe)
-  const samples = [...probe.children]
-  const measure = element => {
-    const css = doc.defaultView.getComputedStyle(element)
-    return { font: css.fontFamily, size: css.fontSize, line: css.lineHeight }
-  }
   const settle = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
-  const textElement = element => element && (doc.createTreeWalker(element,
-    NodeFilter.SHOW_TEXT, { acceptNode: node => node.textContent.trim()
-      ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT }).nextNode()?.parentElement || element)
+  const elements = [...doc.querySelectorAll('p, h1, h2, h3, span, b, cite')]
+    .filter(el => [...el.childNodes].some(node => node.nodeType === 3 && node.textContent.trim())
+      && !el.closest('svg, math, pre, code')).slice(0, 80)
+  const measure = el => {
+    const css = doc.defaultView.getComputedStyle(el)
+    return { font: css.fontFamily, size: parseFloat(css.fontSize), line: css.lineHeight }
+  }
   try {
-    applySettings({ fontFamily: 'original' })
+    applySettings({ ...publisherPatch })
     await settle()
-    const original = samples.map(measure)
-    const paragraph = textElement(doc.querySelector('p'))
-    const headingContainer = doc.querySelector('h1, h2, h3')
-    const heading = textElement(headingContainer)
-    const styledText = [...doc.querySelectorAll('p [style*="font-family"]')]
-      .filter(element => element.textContent.trim()
-        && !element.closest('small, sub, sup, code, pre, svg, math, [role="doc-noteref"]'))
-      .slice(0, 64)
-    const snapshot = () => ({ paragraph: paragraph && measure(paragraph), heading: heading && measure(heading),
-      styledText: [...new Map(styledText.map(element => {
-        const value = measure(element)
-        return [JSON.stringify(value), value]
-      })).values()] })
-    const bookOriginal = snapshot()
-    if (original[0].font === original[1].font || original[0].size === original[1].size)
-      throw new Error('原版模式未保留混合字体探针')
-
-    const local = [...document.getElementById('installed-fonts').options]
-      .find(option => option.value === 'local:PingFang SC')
-      || [...document.getElementById('installed-fonts').options].find(option => option.value.startsWith('local:'))
+    const original = elements.map(measure)
+    const local = [...document.getElementById('setting-fontFamily').options].find(option => option.value === 'local:PingFang SC')
+      || [...document.getElementById('setting-fontFamily').options].find(option => option.value.startsWith('local:'))
     if (!local) throw new Error('已安装字体列表为空')
-    for (const fontFamily of ['serif', 'sans-serif', local.value]) {
-      for (const fontSize of [18, 24]) {
-        applySettings({ fontFamily, fontSize })
-        await settle()
-        const base = measure(doc.body)
-        for (const sample of [...samples, ...styledText, ...(paragraph ? [paragraph] : [])]) {
-          const actual = measure(sample)
-          if (actual.font !== base.font || actual.size !== `${fontSize}px`)
-            throw new Error(`字体覆盖失败：${fontFamily} ${JSON.stringify(actual)}`)
-        }
-        if (heading) {
-          const expected = { H1: 2, H2: 1.5, H3: 1.25 }[headingContainer.tagName.toUpperCase()]
-          if (parseFloat(measure(heading).size) !== fontSize * expected)
-            throw new Error('标题层级未保留')
-        }
-        report('self-test-typography', {
-          fontFamily, fontSize, paragraph: paragraph && measure(paragraph), heading: heading && measure(heading),
-          styledTextCount: styledText.length,
-        })
+    for (const fontFamily of ['original', 'serif', 'sans-serif', local.value]) {
+      applySettings({ fontFamily, textSize: { mode: 'scale', value: 125 } })
+      await settle()
+      const actual = elements.map(measure)
+      for (let i = 0; i < actual.length; i++) {
+        if (Math.abs(actual[i].size - original[i].size * 1.25) > 0.02) throw new Error('原书字号比例未保留')
+        if (fontFamily === 'original' && actual[i].font !== original[i].font) throw new Error('原书字体被覆盖')
       }
+      report('self-test-typography', { fontFamily, scale: 125, checked: actual.length, sizes: [...new Set(actual.map(item => item.size))].slice(0, 12) })
     }
-    applySettings({ fontFamily: 'original' })
+    applySettings({ fontFamily: 'original', lineHeight: 1.8 })
     await settle()
-    if (JSON.stringify(samples.map(measure)) !== JSON.stringify(original))
-      throw new Error('原版混合字体未恢复')
-    if (JSON.stringify(snapshot()) !== JSON.stringify(bookOriginal)) throw new Error('书籍原版排版未恢复')
-    report('self-test-typography-original', { ...bookOriginal, mixedFonts: original, restored: true })
+    if (elements.some((el, i) => measure(el).font !== original[i].font)) throw new Error('调整行距时原书字体被覆盖')
+    applySettings({ ...publisherPatch, textSize: { mode: 'absolute', value: 18 } })
+    await settle()
+    const metrics = applyTypography(doc, settings, themePalette[settings.theme])
+    for (let i = 0; i < elements.length; i++) {
+      if (Math.abs(measure(elements[i]).size - original[i].size * 18 / metrics.baseline) > 0.02)
+        throw new Error('统一正文大小时层级未保留')
+    }
+    report('self-test-typography-absolute', { baseline: metrics.baseline, target: 18, checked: elements.length })
+    applySettings({ ...publisherPatch })
+    await settle()
+    if (JSON.stringify(elements.map(measure)) !== JSON.stringify(original)) throw new Error('原书样式未恢复')
+    report('self-test-typography-original', { restored: true, fonts: [...new Set(original.map(item => item.font))], sizes: [...new Set(original.map(item => item.size))] })
   } finally {
-    probe.remove()
     applySettings(previous)
     await settle()
   }
@@ -1093,8 +974,7 @@ async function open(file, session = null) {
     syncBookMetadata(file, session)
     view.history.addEventListener('index-change', updateHistoryButtons)
     updateHistoryButtons()
-    populateInstalledFonts(session?.fontFamilies, session?.settings?.fontFamily)
-    applySettings(session?.settings || {}, false)
+    mountSettings(session)
     view.addEventListener('draw-annotation', event => {
       const { draw, annotation } = event.detail
       draw(annotation.type === 'underline' ? Overlayer.underline : Overlayer.highlight,
@@ -1129,6 +1009,7 @@ async function open(file, session = null) {
     })
     view.addEventListener('load', event => {
       const { doc, index } = event.detail
+      if (!view.isFixedLayout) applyTypography(doc, settings, themePalette[settings.theme])
       // Normalize Calibre/EPUB SVG-wrapped cover images into standard <img>
       // so WebKit always renders them cleanly with correct aspect ratio.
       const svgs = doc.body?.querySelectorAll('svg') || []
@@ -1245,6 +1126,39 @@ const MAX_BOOK_BYTES = 512 * 1024 * 1024
 
 const sessionResponse = await fetch('session.json')
 const session = sessionResponse.ok ? await sessionResponse.json() : null
+if (session?.preferences) {
+  managed = true
+  selfTestMode = Boolean(session.selfTest)
+  document.body.classList.add('preferences-mode')
+  document.title = '阅读默认设置'
+  mountSettings(session)
+  if (selfTestMode) {
+    const previous = { ...readingDefaults }
+    const saveAndWait = patch => new Promise((resolve, reject) => {
+      const started = performance.now()
+      updateSetting(patch)
+      const check = () => {
+        if (performance.now() - started > 5000) return reject(new Error('阅读默认保存未确认'))
+        // Wait for the native acknowledgement, not the optimistic local update.
+        if (lastPreferencesAcknowledgement > started) resolve()
+        else setTimeout(check, 20)
+      }
+      check()
+    })
+    try {
+      await saveAndWait({ fontFamily: 'serif', lineHeight: 1.8, textSize: {mode:'scale',value:125} })
+      if (readingDefaults.fontFamily !== 'serif' || readingDefaults.lineHeight !== 1.8) throw new Error('默认设置未保存')
+      if (appearancePopover.querySelector('.settings-inherit')) throw new Error('默认窗口出现了本书继承按钮')
+      report('self-test-preferences-saved', { font: readingDefaults.fontFamily, lineHeight: readingDefaults.lineHeight })
+    } catch (error) { report('self-test-error', { message: String(error) }) }
+    finally {
+      try {
+        await saveAndWait(previous)
+        report('self-test-preferences-complete', { restored: JSON.stringify(readingDefaults) === JSON.stringify(previous) })
+      } catch (error) { report('self-test-error', { message: String(error) }) }
+    }
+  }
+} else {
 const response = await fetch('book')
 if (response.ok) {
   const declaredLen = Number(response.headers.get('content-length') || 0)
@@ -1262,4 +1176,6 @@ if (response.ok) {
       open(new File([blob], fileName, { type: mimeType }), session)
     }
   }
+}
+
 }
