@@ -533,7 +533,7 @@ fn main() {
     let pending_urls: Rc<RefCell<Vec<PathBuf>>> = Rc::new(RefCell::new(Vec::new()));
     let async_handle: Rc<RefCell<Option<AsyncApp>>> = Rc::new(RefCell::new(None));
 
-    let app = gpui_kit::application().with_assets(gpui_kit::assets::Assets);
+    let app = gpui_kit::application().with_assets(ui::AppAssets);
 
     let url_queue = pending_urls.clone();
     let url_app = async_handle.clone();
