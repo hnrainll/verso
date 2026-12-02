@@ -848,6 +848,67 @@ for (const btn of document.querySelectorAll('[data-spread-opt]')) {
   btn.onclick = () => updateSetting({ spread: btn.dataset.spreadOpt })
 }
 
+async function runTypographySelfTest(doc) {
+  const previous = { ...settings }
+  const probe = doc.createElement('div')
+  probe.style.cssText = 'position:absolute;visibility:hidden;pointer-events:none'
+  probe.innerHTML = '<span style="font-family:Georgia;font-size:12px">Aa</span>'
+    + '<span style="font-family:Arial;font-size:30px">Bb</span>'
+  doc.body.append(probe)
+  const samples = [...probe.children]
+  const measure = element => {
+    const css = doc.defaultView.getComputedStyle(element)
+    return { font: css.fontFamily, size: css.fontSize, line: css.lineHeight }
+  }
+  const settle = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+  try {
+    applySettings({ fontFamily: 'original' })
+    await settle()
+    const original = samples.map(measure)
+    const paragraph = doc.querySelector('p')
+    const heading = doc.querySelector('h1, h2, h3')
+    const bookOriginal = { paragraph: paragraph && measure(paragraph), heading: heading && measure(heading) }
+    if (original[0].font === original[1].font || original[0].size === original[1].size)
+      throw new Error('原版模式未保留混合字体探针')
+
+    const local = [...document.getElementById('installed-fonts').options]
+      .find(option => option.value === 'local:PingFang SC')
+      || [...document.getElementById('installed-fonts').options].find(option => option.value.startsWith('local:'))
+    if (!local) throw new Error('已安装字体列表为空')
+    for (const fontFamily of ['serif', 'sans-serif', local.value]) {
+      for (const fontSize of [18, 24]) {
+        applySettings({ fontFamily, fontSize })
+        await settle()
+        const base = measure(doc.body)
+        for (const sample of [...samples, ...(paragraph ? [paragraph] : [])]) {
+          const actual = measure(sample)
+          if (actual.font !== base.font || actual.size !== `${fontSize}px`)
+            throw new Error(`字体覆盖失败：${fontFamily} ${JSON.stringify(actual)}`)
+        }
+        if (heading) {
+          const expected = { H1: 2, H2: 1.5, H3: 1.25 }[heading.tagName.toUpperCase()]
+          if (parseFloat(measure(heading).size) !== fontSize * expected)
+            throw new Error('标题层级未保留')
+        }
+        report('self-test-typography', {
+          fontFamily, fontSize, paragraph: paragraph && measure(paragraph), heading: heading && measure(heading),
+        })
+      }
+    }
+    applySettings({ fontFamily: 'original' })
+    await settle()
+    if (JSON.stringify(samples.map(measure)) !== JSON.stringify(original))
+      throw new Error('原版混合字体未恢复')
+    if (JSON.stringify({ paragraph: paragraph && measure(paragraph), heading: heading && measure(heading) })
+        !== JSON.stringify(bookOriginal)) throw new Error('书籍原版排版未恢复')
+    report('self-test-typography-original', { ...bookOriginal, mixedFonts: original, restored: true })
+  } finally {
+    probe.remove()
+    applySettings(previous)
+    await settle()
+  }
+}
+
 async function runSelfTest() {
   try {
     const toc = view.book?.toc || []
@@ -859,6 +920,7 @@ async function runSelfTest() {
 
     const content = view.renderer.getContents().find(item => item.doc?.querySelector('p'))
     if (!content) throw new Error('章节内容未载入')
+    await runTypographySelfTest(content.doc)
     const paragraph = content.doc.querySelector('p')
     const textNode = content.doc.createTreeWalker(paragraph, NodeFilter.SHOW_TEXT).nextNode()
     if (!textNode || !textNode.textContent) throw new Error('无法选取章节文字')
