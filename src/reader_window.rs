@@ -1,11 +1,11 @@
 use crate::{
-    NextPage, PrevPage, ToggleAppearance, ToggleFullscreen, ToggleNotes, ToggleToc,
+    AppState, NextPage, PrevPage, ToggleAppearance, ToggleFullscreen, ToggleNotes, ToggleToc,
     book::decode_base64,
     open_book_paths, open_or_focus_history_window, prompt_open_books, refresh_history,
     server::ReaderServer,
     settings::{ReaderSettings, is_valid_theme, theme_bg},
     store::Store,
-    update_history_progress,
+    thumbnail, update_history_progress,
 };
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder;
@@ -42,6 +42,7 @@ impl ReaderWindow {
         let origin = server.origin.clone();
         let ipc_store = store.clone();
         let async_app = cx.to_async();
+        let bg_executor = cx.background_executor().clone();
         let window_handle = window.window_handle();
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
@@ -193,22 +194,57 @@ impl ReaderWindow {
                                     .get("title")
                                     .and_then(Value::as_str)
                                     .map(str::trim)
-                                    .filter(|text| !text.is_empty() && text.len() < 512);
+                                    .filter(|text| !text.is_empty() && text.len() < 512)
+                                    .map(str::to_owned);
                                 let author = message
                                     .get("author")
                                     .and_then(Value::as_str)
                                     .map(str::trim)
-                                    .filter(|text| !text.is_empty() && text.len() < 512);
-                                let cover = message
+                                    .filter(|text| !text.is_empty() && text.len() < 512)
+                                    .map(str::to_owned);
+                                let cover_b64 = message
                                     .get("coverBase64")
                                     .and_then(Value::as_str)
                                     .filter(|raw| !raw.is_empty() && raw.len() < 8 * 1024 * 1024)
-                                    .and_then(decode_base64);
-                                match ipc_store.update_metadata(
+                                    .map(str::to_owned);
+                                if let Some(raw_b64) = cover_b64 {
+                                    let app = async_app.clone();
+                                    let bg = bg_executor.clone();
+                                    app.spawn(async move |cx| {
+                                        let cover = bg
+                                            .spawn(async move {
+                                                let decoded = decode_base64(&raw_b64)?;
+                                                Some(
+                                                    thumbnail::downscale_cover(
+                                                        &decoded,
+                                                        thumbnail::COVER_MAX_PX,
+                                                    )
+                                                    .unwrap_or(decoded),
+                                                )
+                                            })
+                                            .await;
+                                        let _ = cx.update(|cx| {
+                                            let store = cx.global::<AppState>().store.clone();
+                                            match store.update_metadata_prepared(
+                                                book_id,
+                                                title.as_deref(),
+                                                author.as_deref(),
+                                                cover.as_deref(),
+                                            ) {
+                                                Ok(true) => refresh_history(cx),
+                                                Ok(false) => {}
+                                                Err(error) => eprintln!("保存阅读数据失败：{error}"),
+                                            }
+                                        });
+                                    })
+                                    .detach();
+                                    return;
+                                }
+                                match ipc_store.update_metadata_prepared(
                                     book_id,
-                                    title,
-                                    author,
-                                    cover.as_deref(),
+                                    title.as_deref(),
+                                    author.as_deref(),
+                                    None,
                                 ) {
                                     Ok(changed) => {
                                         should_refresh_history = changed;

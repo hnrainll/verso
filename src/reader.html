@@ -893,15 +893,25 @@
   let currentTocHref = null
   let currentSection = { current: 0, total: 1 }
   let tocCache = null
-  let lastAppliedMargin = null
+  let notesCache = null
+  let appliedRendererState = {
+    css: null,
+    maxInlineSize: null,
+    maxColumnCount: null,
+    gap: null,
+    margin: null,
+    animated: false,
+  }
   let resizeRaf = 0
   let lastSelection
   let lastLocation
   let pendingRelocate = null
   let relocateTimer = null
   let savedAnnotations = []
+  let annotationsByCfi = new Map()
   let annotationsBySection = new Map()
-  let unindexedAnnotations = []
+  let annotationSectionByCfi = new Map()
+  let unindexedAnnotations = new Map()
   let settings = { ...defaultSettings }
   let chromeVisible = false
   let lastAnnotationClickAt = 0
@@ -942,35 +952,40 @@
   }
 
   function addAnnotationToIndex(annotation) {
+    annotationsByCfi.set(annotation.cfi, annotation)
     const idx = resolveAnnotationSection(annotation.cfi)
     if (idx !== null) {
       let bucket = annotationsBySection.get(idx)
       if (!bucket) {
-        bucket = []
+        bucket = new Map()
         annotationsBySection.set(idx, bucket)
       }
-      if (!bucket.some(item => item.cfi === annotation.cfi)) {
-        bucket.push(annotation)
-      }
-    } else if (!unindexedAnnotations.some(item => item.cfi === annotation.cfi)) {
-      unindexedAnnotations.push(annotation)
+      bucket.set(annotation.cfi, annotation)
+      annotationSectionByCfi.set(annotation.cfi, idx)
+    } else {
+      unindexedAnnotations.set(annotation.cfi, annotation)
     }
   }
 
   function removeAnnotationFromIndex(cfi) {
-    for (const [idx, bucket] of annotationsBySection) {
-      const next = bucket.filter(item => item.cfi !== cfi)
-      if (next.length !== bucket.length) {
-        if (next.length) annotationsBySection.set(idx, next)
-        else annotationsBySection.delete(idx)
+    annotationsByCfi.delete(cfi)
+    const idx = annotationSectionByCfi.get(cfi)
+    if (idx !== undefined) {
+      annotationSectionByCfi.delete(cfi)
+      const bucket = annotationsBySection.get(idx)
+      if (bucket) {
+        bucket.delete(cfi)
+        if (!bucket.size) annotationsBySection.delete(idx)
       }
     }
-    unindexedAnnotations = unindexedAnnotations.filter(item => item.cfi !== cfi)
+    unindexedAnnotations.delete(cfi)
   }
 
   function rebuildAnnotationIndex() {
+    annotationsByCfi = new Map()
     annotationsBySection = new Map()
-    unindexedAnnotations = []
+    annotationSectionByCfi = new Map()
+    unindexedAnnotations = new Map()
     for (const annotation of savedAnnotations) {
       addAnnotationToIndex(annotation)
     }
@@ -1124,6 +1139,113 @@
     tocCache.activeBtn = nextActive
   }
 
+  function createNoteCard(annotation) {
+    const card = document.createElement('div')
+    card.className = 'note'
+    card.style.setProperty('--note-color', annotation.color)
+
+    const jump = document.createElement('button')
+    jump.className = 'note-jump'
+    jump.textContent = annotation.text || annotation.cfi
+    jump.onclick = () => {
+      view?.goTo(annotation.cfi)
+      closePanel()
+      setChromeVisible(false)
+    }
+    card.append(jump)
+
+    const footer = document.createElement('div')
+    footer.className = 'note-footer'
+
+    const swatches = document.createElement('div')
+    swatches.className = 'note-colors'
+    const swatchesByColor = new Map()
+    for (const color of colors) {
+      const button = document.createElement('button')
+      button.className = 'swatch-dot'
+      if (annotation.color === color) button.classList.add('active')
+      button.style.backgroundColor = color
+      button.title = '更改高亮颜色'
+      button.onclick = async () => {
+        if (annotation.color === color) return
+        annotation.color = color
+        await view?.addAnnotation({ value: annotation.cfi, color, type: annotation.type })
+        report('annotation-color', { cfi: annotation.cfi, color })
+        updateNoteCardColor(annotation.cfi, color)
+      }
+      swatchesByColor.set(color, button)
+      swatches.append(button)
+    }
+    footer.append(swatches)
+
+    const remove = document.createElement('button')
+    remove.className = 'note-remove'
+    remove.dataset.deleteNote = '1'
+    remove.textContent = '删除'
+    remove.onclick = () => deleteHighlight(annotation.cfi)
+    footer.append(remove)
+
+    card.append(footer)
+    return { card, swatchesByColor, activeColor: annotation.color }
+  }
+
+  function buildNotesCache() {
+    const container = document.createElement('div')
+    const cardsByCfi = new Map()
+    const emptyEl = document.createElement('div')
+    emptyEl.className = 'panel-empty'
+    emptyEl.textContent = '暂无高亮。\n在书页中拖动选中文字即可添加高亮。'
+
+    if (!savedAnnotations.length) {
+      container.append(emptyEl)
+    } else {
+      const frag = document.createDocumentFragment()
+      for (const annotation of savedAnnotations) {
+        const entry = createNoteCard(annotation)
+        cardsByCfi.set(annotation.cfi, entry)
+        frag.append(entry.card)
+      }
+      container.append(frag)
+    }
+    return { container, cardsByCfi, emptyEl }
+  }
+
+  function updateNoteCardColor(cfi, color) {
+    const entry = notesCache?.cardsByCfi.get(cfi)
+    if (!entry) return
+    entry.card.style.setProperty('--note-color', color)
+    if (entry.activeColor !== color) {
+      entry.swatchesByColor.get(entry.activeColor)?.classList.remove('active')
+      entry.swatchesByColor.get(color)?.classList.add('active')
+      entry.activeColor = color
+    }
+  }
+
+  function appendNoteCard(annotation) {
+    if (!notesCache) return
+    if (notesCache.cardsByCfi.has(annotation.cfi)) {
+      updateNoteCardColor(annotation.cfi, annotation.color)
+      return
+    }
+    if (notesCache.emptyEl.parentNode === notesCache.container) {
+      notesCache.emptyEl.remove()
+    }
+    const entry = createNoteCard(annotation)
+    notesCache.cardsByCfi.set(annotation.cfi, entry)
+    notesCache.container.append(entry.card)
+  }
+
+  function removeNoteCard(cfi) {
+    if (!notesCache) return
+    const entry = notesCache.cardsByCfi.get(cfi)
+    if (!entry) return
+    entry.card.remove()
+    notesCache.cardsByCfi.delete(cfi)
+    if (!notesCache.cardsByCfi.size) {
+      notesCache.container.append(notesCache.emptyEl)
+    }
+  }
+
   function renderPanel() {
     if (panelKind === 'toc') {
       if (!tocCache) tocCache = buildTocCache()
@@ -1132,61 +1254,10 @@
         panelBody.replaceChildren(tocCache.container)
       }
     } else if (panelKind === 'notes') {
-      if (!savedAnnotations.length) {
-        const empty = document.createElement('div')
-        empty.className = 'panel-empty'
-        empty.textContent = '暂无高亮。\n在书页中拖动选中文字即可添加高亮。'
-        panelBody.replaceChildren(empty)
-        return
+      if (!notesCache) notesCache = buildNotesCache()
+      if (panelBody.firstChild !== notesCache.container) {
+        panelBody.replaceChildren(notesCache.container)
       }
-      const frag = document.createDocumentFragment()
-      for (const annotation of savedAnnotations) {
-        const card = document.createElement('div')
-        card.className = 'note'
-        card.style.setProperty('--note-color', annotation.color)
-
-        const jump = document.createElement('button')
-        jump.className = 'note-jump'
-        jump.textContent = annotation.text || annotation.cfi
-        jump.onclick = () => {
-          view?.goTo(annotation.cfi)
-          closePanel()
-          setChromeVisible(false)
-        }
-        card.append(jump)
-
-        const footer = document.createElement('div')
-        footer.className = 'note-footer'
-
-        const swatches = document.createElement('div')
-        swatches.className = 'note-colors'
-        for (const color of colors) {
-          const button = document.createElement('button')
-          button.className = 'swatch-dot'
-          if (annotation.color === color) button.classList.add('active')
-          button.style.backgroundColor = color
-          button.title = '更改高亮颜色'
-          button.onclick = async () => {
-            annotation.color = color
-            await view?.addAnnotation({ value: annotation.cfi, color, type: annotation.type })
-            report('annotation-color', { cfi: annotation.cfi, color })
-            renderPanel()
-          }
-          swatches.append(button)
-        }
-        footer.append(swatches)
-
-        const remove = document.createElement('button')
-        remove.className = 'note-remove'
-        remove.dataset.deleteNote = '1'
-        remove.textContent = '删除'
-        remove.onclick = () => deleteHighlight(annotation.cfi)
-        footer.append(remove)
-
-        card.append(footer)
-        frag.append(card)
-      }
-      panelBody.replaceChildren(frag)
     } else {
       panelBody.replaceChildren()
     }
@@ -1194,7 +1265,7 @@
 
   function showSelectionTools(doc, range, cfi, text) {
     lastSelection = { cfi, text }
-    const existing = savedAnnotations.find(item => item.cfi === cfi)
+    const existing = annotationsByCfi.get(cfi)
     selectionTools.replaceChildren()
 
     for (const color of colors) {
@@ -1250,10 +1321,10 @@
     await view?.deleteAnnotation({ value: cfi })
     savedAnnotations = savedAnnotations.filter(item => item.cfi !== cfi)
     removeAnnotationFromIndex(cfi)
+    removeNoteCard(cfi)
     updateNotesBadge()
     report('annotation-delete', { cfi })
     hideSelectionTools()
-    if (panelKind === 'notes') renderPanel()
   }
 
   async function highlightSelection(color = '#FFE066') {
@@ -1263,7 +1334,7 @@
     }
     try {
       if (!colors.includes(color)) return
-      const existing = savedAnnotations.find(item => item.cfi === lastSelection.cfi)
+      const existing = annotationsByCfi.get(lastSelection.cfi)
       await view.addAnnotation({
         value: lastSelection.cfi,
         color,
@@ -1271,6 +1342,7 @@
       })
       if (existing) {
         existing.color = color
+        updateNoteCardColor(existing.cfi, color)
         report('annotation-color', { cfi: existing.cfi, color })
       } else {
         const added = {
@@ -1281,11 +1353,11 @@
         }
         savedAnnotations.push(added)
         addAnnotationToIndex(added)
+        appendNoteCard(added)
         report('highlight', { ...lastSelection, color })
       }
       updateNotesBadge()
       hideSelectionTools()
-      if (panelKind === 'notes') renderPanel()
     } catch (error) {
       report('highlight-error', { message: String(error) })
     }
@@ -1368,8 +1440,8 @@
       }
       if (view?.renderer && !view.isFixedLayout) {
         const nextMargin = `${getEffectiveVerticalMargin()}px`
-        if (nextMargin !== lastAppliedMargin) {
-          lastAppliedMargin = nextMargin
+        if (nextMargin !== appliedRendererState.margin) {
+          appliedRendererState.margin = nextMargin
           view.renderer.setAttribute?.('margin', nextMargin)
         }
       }
@@ -1403,14 +1475,34 @@
       a:any-link { color: ${palette.link} !important; }
       ${fontRule}
       p, li, blockquote { margin-bottom: ${settings.paragraphSpacing}em !important; }`
-      view.renderer.setStyles?.(css)
-      view.renderer.setAttribute?.('max-inline-size', `${Math.round(settings.contentWidth)}px`)
-      view.renderer.setAttribute?.('max-column-count', settings.spread === 'none' ? '1' : '2')
-      view.renderer.setAttribute?.('gap', `${GAP_PERCENT}%`)
+      if (css !== appliedRendererState.css) {
+        appliedRendererState.css = css
+        view.renderer.setStyles?.(css)
+      }
+      const nextWidth = `${Math.round(settings.contentWidth)}px`
+      if (nextWidth !== appliedRendererState.maxInlineSize) {
+        appliedRendererState.maxInlineSize = nextWidth
+        view.renderer.setAttribute?.('max-inline-size', nextWidth)
+      }
+      const nextCols = settings.spread === 'none' ? '1' : '2'
+      if (nextCols !== appliedRendererState.maxColumnCount) {
+        appliedRendererState.maxColumnCount = nextCols
+        view.renderer.setAttribute?.('max-column-count', nextCols)
+      }
+      const nextGap = `${GAP_PERCENT}%`
+      if (nextGap !== appliedRendererState.gap) {
+        appliedRendererState.gap = nextGap
+        view.renderer.setAttribute?.('gap', nextGap)
+      }
       const nextMargin = `${getEffectiveVerticalMargin()}px`
-      lastAppliedMargin = nextMargin
-      view.renderer.setAttribute?.('margin', nextMargin)
-      view.renderer.setAttribute?.('animated', '')
+      if (nextMargin !== appliedRendererState.margin) {
+        appliedRendererState.margin = nextMargin
+        view.renderer.setAttribute?.('margin', nextMargin)
+      }
+      if (!appliedRendererState.animated) {
+        appliedRendererState.animated = true
+        view.renderer.setAttribute?.('animated', '')
+      }
     }
 
     if (persist) report('settings', { settings })
@@ -1719,12 +1811,22 @@
     lastSelection = undefined
     lastLocation = undefined
     tocCache = null
-    lastAppliedMargin = null
+    notesCache = null
+    appliedRendererState = {
+      css: null,
+      maxInlineSize: null,
+      maxColumnCount: null,
+      gap: null,
+      margin: null,
+      animated: false,
+    }
     managed = session !== null
     selfTestMode = Boolean(session?.selfTest)
     savedAnnotations = session?.annotations || []
+    annotationsByCfi = new Map()
     annotationsBySection = new Map()
-    unindexedAnnotations = []
+    annotationSectionByCfi = new Map()
+    unindexedAnnotations = new Map()
     updateNotesBadge()
     const displayTitle = session?.title || file.name
     bookTitleEl.textContent = displayTitle
@@ -1747,7 +1849,7 @@
       })
       view.addEventListener('show-annotation', event => {
         lastAnnotationClickAt = performance.now()
-        const annotation = savedAnnotations.find(item => item.cfi === event.detail.value)
+        const annotation = annotationsByCfi.get(event.detail.value)
         if (annotation) showSelectionTools(event.detail.range.startContainer.ownerDocument,
           event.detail.range, annotation.cfi, annotation.text || '')
       })
@@ -1799,14 +1901,14 @@
           }
         }
         const sectionAnnotations = annotationsBySection.get(index)
-        if (sectionAnnotations?.length) {
-          for (const annotation of sectionAnnotations) {
+        if (sectionAnnotations?.size) {
+          for (const annotation of sectionAnnotations.values()) {
             view.addAnnotation({ value: annotation.cfi, color: annotation.color, type: annotation.type })
               .catch(error => console.warn('无法恢复高亮', error))
           }
         }
-        if (unindexedAnnotations.length) {
-          for (const annotation of unindexedAnnotations) {
+        if (unindexedAnnotations.size) {
+          for (const annotation of unindexedAnnotations.values()) {
             view.addAnnotation({ value: annotation.cfi, color: annotation.color, type: annotation.type })
               .catch(error => console.warn('无法恢复高亮', error))
           }

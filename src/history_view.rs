@@ -5,12 +5,13 @@ use crate::{
     store::{HistoryEntry, Store, hash_file},
 };
 use anyhow::Context as _;
-use gpui_kit::component::scroll::ScrollableElement;
+use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::{
     collections::HashMap,
+    ops::Range,
     path::{Path, PathBuf},
     rc::Rc,
     sync::OnceLock,
@@ -65,6 +66,7 @@ impl HistoryRow {
 pub struct HistoryView {
     store: Rc<Store>,
     rows: Vec<HistoryRow>,
+    scroll_handle: UniformListScrollHandle,
     probe_generation: u64,
     error: Option<String>,
 }
@@ -83,6 +85,7 @@ impl HistoryView {
             let mut this = Self {
                 store,
                 rows,
+                scroll_handle: UniformListScrollHandle::new(),
                 probe_generation: 0,
                 error: initial_error.or(load_error),
             };
@@ -279,6 +282,273 @@ impl HistoryView {
         }
         self.reload(cx);
     }
+
+    fn render_row(&self, row: &HistoryRow, cx: &mut Context<Self>) -> AnyElement {
+        let entry = &row.entry;
+        let id = entry.id;
+        let exists = row.file_exists;
+        let cover_path = row
+            .cover_exists
+            .then(|| entry.cover_path.clone())
+            .flatten();
+        let open_target = entry.clone();
+        let reveal_path = entry.file_path.clone();
+        let frac = entry.fraction.clamp(0.0, 1.0);
+        let percent = (frac * 100.0).round() as u32;
+        let fill_px = (frac * 56.0)
+            .round()
+            .max(if frac > 0.0 { 3.0 } else { 0.0 }) as f32;
+        let chapter_label = entry
+            .chapter_title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let location_text = row.display_path.clone();
+        let time_text = row.short_time.clone();
+
+        div()
+            .pb_2()
+            .w_full()
+            .child(
+                h_flex()
+                    .id(("history", id as usize))
+                    .px_3()
+                    .py(px(10.))
+                    .gap_3()
+                    .rounded_xl()
+                    .bg(rgb(0xffffff))
+                    .border_1()
+                    .border_color(rgb(0xebe8e2))
+                    .hover(|s| s.bg(rgb(0xfdfcfa)).border_color(rgb(0xd6d1c7)))
+                    .cursor_pointer()
+                    .items_center()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if exists {
+                            this.open_entry(open_target.clone(), cx);
+                        } else {
+                            this.relocate_entry(id, cx);
+                        }
+                    }))
+                    .child(if let Some(path) = cover_path {
+                        div()
+                            .w(px(46.))
+                            .h(px(64.))
+                            .flex_shrink_0()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(rgb(0xe8e4dc))
+                            .overflow_hidden()
+                            .child(img(path).size_full().object_fit(ObjectFit::Cover))
+                            .into_any_element()
+                    } else {
+                        div()
+                            .w(px(46.))
+                            .h(px(64.))
+                            .flex_shrink_0()
+                            .rounded_md()
+                            .bg(rgb(0xf2e6d8))
+                            .text_base()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(0x9a6b3f))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                entry
+                                    .title
+                                    .chars()
+                                    .next()
+                                    .unwrap_or('书')
+                                    .to_string(),
+                            )
+                            .into_any_element()
+                    })
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(4.))
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .items_baseline()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_sm()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(0x1d1d1f))
+                                            .child(entry.title.clone()),
+                                    )
+                                    .when(!entry.author.is_empty(), |row| {
+                                        row.child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .max_w(px(140.))
+                                                .truncate()
+                                                .text_xs()
+                                                .text_color(rgb(0x86868b))
+                                                .child(entry.author.clone()),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .items_center()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .w(px(56.))
+                                            .h(px(4.))
+                                            .flex_shrink_0()
+                                            .rounded_full()
+                                            .bg(rgb(0xebe8e2))
+                                            .overflow_hidden()
+                                            .child(
+                                                div()
+                                                    .h_full()
+                                                    .w(px(fill_px))
+                                                    .rounded_full()
+                                                    .bg(rgb(0xd96b27)),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .text_xs()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(rgb(0x6e6e73))
+                                            .child(format!("{percent}%")),
+                                    )
+                                    .when_some(chapter_label, |row, chapter| {
+                                        row.child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_xs()
+                                                .text_color(rgb(0x86868b))
+                                                .child(format!("· {chapter}")),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .items_center()
+                                    .min_w_0()
+                                    .child(if exists {
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_ellipsis_middle()
+                                            .text_xs()
+                                            .text_color(rgb(0x98989d))
+                                            .child(location_text)
+                                            .into_any_element()
+                                    } else {
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_xs()
+                                            .text_color(rgb(0xb45309))
+                                            .child(format!("文件已移动 · {location_text}"))
+                                            .into_any_element()
+                                    })
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .text_xs()
+                                            .text_color(rgb(0xa1a1a6))
+                                            .child(time_text),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .flex_shrink_0()
+                            .items_center()
+                            .when(exists, |actions| {
+                                actions.child(
+                                    div()
+                                        .id(("reveal", id as usize))
+                                        .px_2()
+                                        .py(px(4.))
+                                        .rounded_md()
+                                        .text_xs()
+                                        .text_color(rgb(0x86868b))
+                                        .hover(|s| {
+                                            s.bg(rgb(0xf0eee9)).text_color(rgb(0x1d1d1f))
+                                        })
+                                        .cursor_pointer()
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation()
+                                        })
+                                        .on_click(move |_, _, cx| {
+                                            cx.stop_propagation();
+                                            cx.reveal_path(&reveal_path);
+                                        })
+                                        .child("Finder"),
+                                )
+                            })
+                            .when(!exists, |actions| {
+                                actions.child(
+                                    div()
+                                        .id(("relocate", id as usize))
+                                        .px_2()
+                                        .py(px(4.))
+                                        .rounded_md()
+                                        .bg(rgb(0xfef3c7))
+                                        .hover(|s| s.bg(rgb(0xfde68a)))
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(0xb45309))
+                                        .cursor_pointer()
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation()
+                                        })
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.relocate_entry(id, cx);
+                                        }))
+                                        .child("重新定位"),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .id(("remove", id as usize))
+                                    .w(px(26.))
+                                    .h(px(26.))
+                                    .rounded_md()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_sm()
+                                    .text_color(rgb(0xa1a1a6))
+                                    .hover(|s| {
+                                        s.bg(rgb(0xfee2e2)).text_color(rgb(0xdc2626))
+                                    })
+                                    .cursor_pointer()
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.remove_entry(id, cx);
+                                    }))
+                                    .child("×"),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
 }
 
 impl Render for HistoryView {
@@ -440,289 +710,40 @@ impl Render for HistoryView {
                             )
                             .into_any_element()
                     } else {
-                        v_flex()
+                        div()
+                            .relative()
                             .flex_1()
-                            .gap_2()
-                            .overflow_y_scrollbar()
-                            .children(self.rows.iter().map(|row| {
-                                let entry = &row.entry;
-                                let id = entry.id;
-                                let exists = row.file_exists;
-                                let cover_path = row
-                                    .cover_exists
-                                    .then(|| entry.cover_path.clone())
-                                    .flatten();
-                                let open_target = entry.clone();
-                                let reveal_path = entry.file_path.clone();
-                                let frac = entry.fraction.clamp(0.0, 1.0);
-                                let percent = (frac * 100.0).round() as u32;
-                                let fill_px = (frac * 56.0)
-                                    .round()
-                                    .max(if frac > 0.0 { 3.0 } else { 0.0 })
-                                    as f32;
-                                let chapter_label = entry
-                                    .chapter_title
-                                    .as_deref()
-                                    .map(str::trim)
-                                    .filter(|s| !s.is_empty())
-                                    .map(str::to_owned);
-                                let location_text = row.display_path.clone();
-                                let time_text = row.short_time.clone();
-
-                                h_flex()
-                                    .id(("history", id as usize))
-                                    .px_3()
-                                    .py(px(10.))
-                                    .gap_3()
-                                    .rounded_xl()
-                                    .bg(rgb(0xffffff))
-                                    .border_1()
-                                    .border_color(rgb(0xebe8e2))
-                                    .hover(|s| {
-                                        s.bg(rgb(0xfdfcfa)).border_color(rgb(0xd6d1c7))
-                                    })
-                                    .cursor_pointer()
-                                    .items_center()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if exists {
-                                            this.open_entry(open_target.clone(), cx);
-                                        } else {
-                                            this.relocate_entry(id, cx);
-                                        }
-                                    }))
-                                    .child(if let Some(path) = cover_path {
-                                            div()
-                                                .w(px(46.))
-                                                .h(px(64.))
-                                                .flex_shrink_0()
-                                                .rounded_md()
-                                                .border_1()
-                                                .border_color(rgb(0xe8e4dc))
-                                                .overflow_hidden()
-                                                .child(
-                                                    img(path)
-                                                        .size_full()
-                                                        .object_fit(ObjectFit::Cover),
-                                                )
-                                                .into_any_element()
-                                        } else {
-                                            div()
-                                                .w(px(46.))
-                                                .h(px(64.))
-                                                .flex_shrink_0()
-                                                .rounded_md()
-                                                .bg(rgb(0xf2e6d8))
-                                                .text_base()
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(rgb(0x9a6b3f))
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .child(
-                                                    entry
-                                                        .title
-                                                        .chars()
-                                                        .next()
-                                                        .unwrap_or('书')
-                                                        .to_string(),
-                                                )
-                                                .into_any_element()
-                                        },
-                                    )
-                                    .child(
-                                        v_flex()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .gap(px(4.))
-                                            .child(
-                                                h_flex()
-                                                    .gap_2()
-                                                    .items_baseline()
-                                                    .min_w_0()
-                                                    .child(
-                                                        div()
-                                                            .flex_1()
-                                                            .min_w_0()
-                                                            .truncate()
-                                                            .text_sm()
-                                                            .font_weight(FontWeight::SEMIBOLD)
-                                                            .text_color(rgb(0x1d1d1f))
-                                                            .child(entry.title.clone()),
-                                                    )
-                                                    .when(!entry.author.is_empty(), |row| {
-                                                        row.child(
-                                                            div()
-                                                                .flex_shrink_0()
-                                                                .max_w(px(140.))
-                                                                .truncate()
-                                                                .text_xs()
-                                                                .text_color(rgb(0x86868b))
-                                                                .child(entry.author.clone()),
-                                                        )
-                                                    }),
-                                            )
-                                            .child(
-                                                h_flex()
-                                                    .gap_2()
-                                                    .items_center()
-                                                    .min_w_0()
-                                                    .child(
-                                                        div()
-                                                            .w(px(56.))
-                                                            .h(px(4.))
-                                                            .flex_shrink_0()
-                                                            .rounded_full()
-                                                            .bg(rgb(0xebe8e2))
-                                                            .overflow_hidden()
-                                                            .child(
-                                                                div()
-                                                                    .h_full()
-                                                                    .w(px(fill_px))
-                                                                    .rounded_full()
-                                                                    .bg(rgb(0xd96b27)),
-                                                            ),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .flex_shrink_0()
-                                                            .text_xs()
-                                                            .font_weight(FontWeight::MEDIUM)
-                                                            .text_color(rgb(0x6e6e73))
-                                                            .child(format!("{percent}%")),
-                                                    )
-                                                    .when_some(chapter_label, |row, chapter| {
-                                                        row.child(
-                                                            div()
-                                                                .flex_1()
-                                                                .min_w_0()
-                                                                .truncate()
-                                                                .text_xs()
-                                                                .text_color(rgb(0x86868b))
-                                                                .child(format!("· {chapter}")),
-                                                        )
-                                                    }),
-                                            )
-                                            .child(
-                                                h_flex()
-                                                    .gap_2()
-                                                    .items_center()
-                                                    .min_w_0()
-                                                    .child(if exists {
-                                                        div()
-                                                            .flex_1()
-                                                            .min_w_0()
-                                                            .text_ellipsis_middle()
-                                                            .text_xs()
-                                                            .text_color(rgb(0x98989d))
-                                                            .child(location_text)
-                                                            .into_any_element()
-                                                    } else {
-                                                        div()
-                                                            .flex_1()
-                                                            .min_w_0()
-                                                            .truncate()
-                                                            .text_xs()
-                                                            .text_color(rgb(0xb45309))
-                                                            .child(format!(
-                                                                "文件已移动 · {location_text}"
-                                                            ))
-                                                            .into_any_element()
-                                                    })
-                                                    .child(
-                                                        div()
-                                                            .flex_shrink_0()
-                                                            .text_xs()
-                                                            .text_color(rgb(0xa1a1a6))
-                                                            .child(time_text),
-                                                    ),
-                                            ),
-                                    )
-                                    .child(
-                                        h_flex()
-                                            .gap_1()
-                                            .flex_shrink_0()
-                                            .items_center()
-                                            .when(exists, |actions| {
-                                                actions.child(
-                                                    div()
-                                                        .id(("reveal", id as usize))
-                                                        .px_2()
-                                                        .py(px(4.))
-                                                        .rounded_md()
-                                                        .text_xs()
-                                                        .text_color(rgb(0x86868b))
-                                                        .hover(|s| {
-                                                            s.bg(rgb(0xf0eee9))
-                                                                .text_color(rgb(0x1d1d1f))
-                                                        })
-                                                        .cursor_pointer()
-                                                        .on_mouse_down(
-                                                            MouseButton::Left,
-                                                            |_, _, cx| cx.stop_propagation(),
-                                                        )
-                                                        .on_click(move |_, _, cx| {
-                                                            cx.stop_propagation();
-                                                            cx.reveal_path(&reveal_path);
-                                                        })
-                                                        .child("Finder"),
-                                                )
+                            .w_full()
+                            .overflow_hidden()
+                            .child(
+                                uniform_list(
+                                    "history-list",
+                                    count,
+                                    cx.processor(|this, range: Range<usize>, _, cx| {
+                                        range
+                                            .filter_map(|ix| {
+                                                this.rows
+                                                    .get(ix)
+                                                    .map(|row| this.render_row(row, cx))
                                             })
-                                            .when(!exists, |actions| {
-                                                actions.child(
-                                                    div()
-                                                        .id(("relocate", id as usize))
-                                                        .px_2()
-                                                        .py(px(4.))
-                                                        .rounded_md()
-                                                        .bg(rgb(0xfef3c7))
-                                                        .hover(|s| s.bg(rgb(0xfde68a)))
-                                                        .text_xs()
-                                                        .font_weight(FontWeight::MEDIUM)
-                                                        .text_color(rgb(0xb45309))
-                                                        .cursor_pointer()
-                                                        .on_mouse_down(
-                                                            MouseButton::Left,
-                                                            |_, _, cx| cx.stop_propagation(),
-                                                        )
-                                                        .on_click(cx.listener(
-                                                            move |this, _, _, cx| {
-                                                                cx.stop_propagation();
-                                                                this.relocate_entry(id, cx);
-                                                            },
-                                                        ))
-                                                        .child("重新定位"),
-                                                )
-                                            })
-                                            .child(
-                                                div()
-                                                    .id(("remove", id as usize))
-                                                    .w(px(26.))
-                                                    .h(px(26.))
-                                                    .rounded_md()
-                                                    .flex()
-                                                    .items_center()
-                                                    .justify_center()
-                                                    .text_sm()
-                                                    .text_color(rgb(0xa1a1a6))
-                                                    .hover(|s| {
-                                                        s.bg(rgb(0xfee2e2))
-                                                            .text_color(rgb(0xdc2626))
-                                                    })
-                                                    .cursor_pointer()
-                                                    .on_mouse_down(
-                                                        MouseButton::Left,
-                                                        |_, _, cx| cx.stop_propagation(),
-                                                    )
-                                                    .on_click(cx.listener(
-                                                        move |this, _, _, cx| {
-                                                            cx.stop_propagation();
-                                                            this.remove_entry(id, cx);
-                                                        },
-                                                    ))
-                                                    .child("×"),
-                                            ),
-                                    )
-                            }))
+                                            .collect::<Vec<_>>()
+                                    }),
+                                )
+                                .size_full()
+                                .track_scroll(&self.scroll_handle),
+                            )
+                            .child(
+                                div()
+                                    .absolute()
+                                    .top_0()
+                                    .right_0()
+                                    .bottom_0()
+                                    .w(Scrollbar::width())
+                                    .child(
+                                        Scrollbar::vertical(&self.scroll_handle)
+                                            .viewport_from_layout(),
+                                    ),
+                            )
                             .into_any_element()
                     })
                     .when(count > 0, |this| {

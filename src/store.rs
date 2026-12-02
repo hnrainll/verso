@@ -202,7 +202,12 @@ impl Store {
             .map_err(Into::into)
     }
 
-    fn save_cover_cache(&self, file_hash: &str, cover_bytes: Option<&[u8]>) -> Result<Option<PathBuf>> {
+    fn save_cover_cache(
+        &self,
+        file_hash: &str,
+        cover_bytes: Option<&[u8]>,
+        already_thumbnailed: bool,
+    ) -> Result<Option<PathBuf>> {
         let Some(bytes) = cover_bytes.filter(|b| !b.is_empty()) else {
             return Ok(None);
         };
@@ -213,7 +218,11 @@ impl Store {
         if trimmed.starts_with(b"<svg") || trimmed.starts_with(b"<?xml") {
             return Ok(None);
         }
-        let thumb = crate::thumbnail::downscale_cover(bytes, crate::thumbnail::COVER_MAX_PX);
+        let thumb = if already_thumbnailed {
+            None
+        } else {
+            crate::thumbnail::downscale_cover(bytes, crate::thumbnail::COVER_MAX_PX)
+        };
         let final_bytes = thumb.as_deref().unwrap_or(bytes);
         let path = self
             .root
@@ -257,7 +266,7 @@ impl Store {
         {
             let cover_path = match existing.cover_path {
                 Some(path) if path.exists() => Some(path),
-                _ => self.save_cover_cache(file_hash, book.cover.as_deref())?,
+                _ => self.save_cover_cache(file_hash, book.cover.as_deref(), true)?,
             };
             let title = if book.author.is_empty() && book.cover.is_none() && !existing.title.is_empty() {
                 &existing.title
@@ -300,7 +309,7 @@ impl Store {
             .optional()?
         {
             let cover_path = self
-                .save_cover_cache(file_hash, book.cover.as_deref())?
+                .save_cover_cache(file_hash, book.cover.as_deref(), true)?
                 .or(existing.cover_path);
             let author = if book.author.is_empty() {
                 &existing.author
@@ -324,7 +333,7 @@ impl Store {
                 .context("无法读取已更新的历史记录");
         }
 
-        let cover_path = self.save_cover_cache(file_hash, book.cover.as_deref())?;
+        let cover_path = self.save_cover_cache(file_hash, book.cover.as_deref(), true)?;
         self.conn.execute(
             "INSERT INTO reading_history(file_hash, file_path, title, author, cover_path)
              VALUES(?1, ?2, ?3, ?4, ?5)",
@@ -366,7 +375,7 @@ impl Store {
             }
         }
 
-        let cover_path = self.save_cover_cache(file_hash, book.cover.as_deref())?;
+        let cover_path = self.save_cover_cache(file_hash, book.cover.as_deref(), true)?;
         self.conn.execute(
             "UPDATE reading_history
              SET file_hash=?2, file_path=?3, title=?4, author=?5,
@@ -387,12 +396,34 @@ impl Store {
 
     /// Enrich title, author, or cover extracted asynchronously by foliate-js
     /// (e.g. for MOBI / AZW3 or non-UTF-8 FB2 books).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn update_metadata(
         &self,
         book_id: i64,
         title: Option<&str>,
         author: Option<&str>,
         cover: Option<&[u8]>,
+    ) -> Result<bool> {
+        self.update_metadata_inner(book_id, title, author, cover, false)
+    }
+
+    pub fn update_metadata_prepared(
+        &self,
+        book_id: i64,
+        title: Option<&str>,
+        author: Option<&str>,
+        cover: Option<&[u8]>,
+    ) -> Result<bool> {
+        self.update_metadata_inner(book_id, title, author, cover, true)
+    }
+
+    fn update_metadata_inner(
+        &self,
+        book_id: i64,
+        title: Option<&str>,
+        author: Option<&str>,
+        cover: Option<&[u8]>,
+        already_thumbnailed: bool,
     ) -> Result<bool> {
         let Some(existing) = self.get_entry(book_id)? else {
             return Ok(false);
@@ -407,7 +438,7 @@ impl Store {
             .unwrap_or(&existing.author);
         let has_cover = existing.cover_path.as_ref().is_some_and(|p| p.exists());
         let new_cover = if !has_cover {
-            self.save_cover_cache(&existing.file_hash, cover)?
+            self.save_cover_cache(&existing.file_hash, cover, already_thumbnailed)?
         } else {
             None
         };
