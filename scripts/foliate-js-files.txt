@@ -8,7 +8,6 @@ footnotes.js
 mobi.js
 overlayer.js
 paginator.js
-pdf.js
 progress.js
 search.js
 text-walker.js

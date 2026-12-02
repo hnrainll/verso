@@ -41,7 +41,7 @@ make check
 make test
 ```
 
-`make test` 同时运行解析器安全回归与补丁更新流程测试，需要 Python 3.9+ 和 Node.js 22+。
+`make test` 同时运行解析器安全回归与补丁更新流程测试，需要 Node.js 24+。
 `make verify-foliate` 会从锁定上游版本重新应用补丁，比对依赖源码并运行测试。
 
 对任意本地 EPUB，可用 `VERSO_DATA_DIR=/private/tmp/verso-test cargo run -- /path/to/book.epub --self-test` 执行页内交互自测；终端出现 `self-test-complete` 表示目录跳转、选字工具、高亮创建/改色及删除均已运行。

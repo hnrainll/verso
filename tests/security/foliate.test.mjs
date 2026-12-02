@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { Worker } from 'node:worker_threads'
 import test from 'node:test'
 
 const directory = process.env.FOLIATE_JS_DIR
-  || new URL('../../foliate-js/', import.meta.url).pathname
+  || fileURLToPath(new URL('../../foliate-js/', import.meta.url))
 const source = name => readFile(resolve(directory, name), 'utf8')
 
 // Private parser helpers have no public exports. Execute the actual module body
@@ -183,6 +183,14 @@ test('ZIP extracts a normal archive using the bundled zip.js implementation', as
 })
 
 test('PDF reports unsupported format without loading pdfjs', async () => {
-  const { makePDF } = await import(pathToFileURL(resolve(directory,'pdf.js')).href)
-  assert.throws(() => makePDF(), /PDF not supported/)
+  const code = await source('view.js')
+  const start = code.indexOf('const isPDF =')
+  const end = code.indexOf('class CursorAutohider')
+  assert.ok(start >= 0 && end > start, 'makeBook PDF test seam changed; review upstream')
+  const snippet = code.slice(start, end).replace(/^export /gm, '')
+  const AsyncFunction = Object.getPrototypeOf(async function() {}).constructor
+  const makeBook = await new AsyncFunction(
+    'const isZip = async () => false\n' + snippet + '\nreturn makeBook'
+  )()
+  await assert.rejects(makeBook(new Blob(['%PDF-1.7\n'])), /PDF not supported/)
 })

@@ -9,7 +9,7 @@
 - `series`：补丁应用顺序；每行一个文件名，允许空行及 `#` 注释。重复、缺失、未列入的 `.patch` 都会报错。
 - `0001-bound-zip-decompression.patch`：ZIP 条目数、声明大小及实际流式解压输出限制。
 - `0002-mobi-parser-bounds.patch`：截断索引、变长整数、HUFF 编码/递归、PalmDOC 输出限制。
-- `0003-disable-unbundled-pdf.patch`：用明确报错的 stub 替换上游 PDF 实现；Verso 不打包 pdfjs。
+- `0003-disable-unbundled-pdf.patch`：在 `view.js` 中直接对 PDF 抛出明确错误，无需拉取上游 `pdf.js` 或打包 pdfjs。
 - `../../scripts/foliate-js-files.txt`：纳入应用的上游文件清单；补丁只能修改清单内的文件。
 - `../../scripts/foliate-js-lock.json`：上游完整 commit、补丁顺序及 SHA-256、清单和补丁结果中每个文件的 SHA-256。
 - `../../scripts/foliate-js-upstream.txt`：从 lock 生成的简要版本说明，不单独手动维护。
@@ -20,10 +20,10 @@
 
 ## 日常验证
 
-需要 Git、Python 3.9+、Node.js 22+ 和项目原有的 Rust/macOS 构建环境，无 npm 依赖。
+需要 Git、Node.js 24+ 和项目原有的 Rust/macOS 构建环境，无 npm 依赖。
 
 ```sh
-# 离线运行 JS 安全回归与 Python 更新流程测试
+# 离线运行 JS 安全回归与更新流程测试
 make test-security
 
 # 再运行 Rust 单元测试
@@ -60,7 +60,7 @@ scripts/update-foliate-js.sh <commit-or-tag-or-branch>
 1. 检查当前依赖与旧 lock 一致，拒绝覆盖未记录的直接修改。
 2. 在临时目录获取上游，按文件清单提取源文件。
 3. 对每份补丁执行 `git apply --check --whitespace=error`，再应用；失败明确输出补丁名和 Git 错误。不会静默跳过或留下部分应用结果。
-4. 运行 Python 流程测试与 JavaScript 安全回归，然后将当前 `src/`、Cargo 配置和候选依赖复制到临时项目运行 `cargo test --locked`。Rust 测试嵌入的是候选资源。
+4. 运行 Node.js 更新流程与解析器安全回归测试，然后将当前 `src/`、Cargo 配置和候选依赖复制到临时项目运行 `cargo test --locked`。Rust 测试嵌入的是候选资源。
 5. 再次检查依赖、lock 和补丁未在验证期间变化，才替换正式目录及两份版本记录。
 
 下载、补丁或测试失败时，正式依赖和版本记录保持原状。安装过程中遇到可捕获的

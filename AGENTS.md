@@ -22,7 +22,7 @@
 
 - `cargo test` 运行元数据解析、历史存储（含文件移动哈希匹配）、URL 解码与资源嵌入测试。
 - `cargo check` 检查构建。
-- `make test-security` 离线运行 JS 解析器与 Python 补丁更新流程回归测试（需要 Python 3.9+、Node.js 22+）；`make test` 同时运行这些测试与 Rust 测试。
+- `make test-security` 离线运行 JS 解析器与补丁更新流程回归测试（需要 Node.js 24+）；`make test` 同时运行这些测试与 Rust 测试。
 - 使用 `VERSO_DATA_DIR=/private/tmp/verso-test` 指向临时目录进行运行验收，避免触碰日常阅读历史。
 - `VERSO_DATA_DIR=/private/tmp/verso-test cargo run -- /path/to/book.epub --self-test` 可运行页内目录/选字/高亮自测。
 - `scripts/package-macos.sh` 创建可脱离源码目录运行的应用包。

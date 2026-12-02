@@ -39,9 +39,8 @@ check: ## 编译检查与 Info.plist 校验
 test: test-security ## 运行 Rust 与安全回归测试
 	cargo test
 
-test-security: ## 离线运行解析器与依赖更新流程安全测试（需要 Python 3、Node.js 22+）
-	python3 -m unittest discover -s tests/security -p 'test_*.py'
-	node --test --test-timeout=15000 tests/security/foliate.test.mjs
+test-security: ## 离线运行解析器与依赖更新流程安全测试（需要 Node.js 24+）
+	node --test --test-timeout=15000 tests/security/*.test.mjs
 
 verify-foliate: ## 从固定上游版本重放补丁、检查源码漂移并测试
 	scripts/verify-foliate-js.sh
