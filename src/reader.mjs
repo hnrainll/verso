@@ -1,6 +1,6 @@
 import '/foliate-js/view.js'
 import { Overlayer } from '/foliate-js/overlayer.js'
-import { createReaderChrome } from '/reader-chrome.mjs'
+import { createReaderControls } from '/reader-controls.mjs'
 import { applyTypography } from '/reader-typography.mjs'
 import { factorySettings, publisherPatch, resolveSettings, createSettingsPanel } from '/reader-settings.mjs'
 
@@ -159,7 +159,7 @@ document.querySelector('.topbar').addEventListener('dblclick', event => {
   report('window-double-click')
 })
 
-const readerChrome = createReaderChrome({
+const readerControls = createReaderControls({
   onChange: visible => {
     chromeVisible = visible
     report('ui-state', { visible, title: bookTitleEl.textContent })
@@ -171,15 +171,15 @@ const readerChrome = createReaderChrome({
 })
 for (const toolbar of document.querySelectorAll('#reading-toolbar, #progress-controls'))
   toolbar.addEventListener('focusin', () => pinChrome())
-function setChromeVisible(visible) { if (visible) readerChrome.show(); else readerChrome.hide() }
-function pinChrome() { readerChrome.show({ pin: true }) }
-function toggleChrome() { readerChrome.toggle() }
+function setChromeVisible(visible) { if (visible) readerControls.show(); else readerControls.hide() }
+function pinChrome() { readerControls.show({ pin: true }) }
+function toggleChrome() { readerControls.toggle() }
 function revealChromeAtEdge(event, doc = document) {
   if (preferencesMode || scrubbing) return
   const offset = doc === document ? 0 : doc.defaultView.frameElement?.getBoundingClientRect().top || 0
   const y = event.clientY + offset
   const footer = document.getElementById('reader-footer').getBoundingClientRect()
-  readerChrome.pointer(y < 24 || y >= footer.top)
+  readerControls.pointer(y < 24 || y >= footer.top)
 }
 document.addEventListener('mousemove', event => revealChromeAtEdge(event))
 
@@ -875,13 +875,13 @@ async function runSelfTest() {
     await settleSelfTestLayout()
     if (JSON.stringify(reader.getBoundingClientRect().toJSON()) !== canvasBefore || view.lastLocation?.cfi !== cfiBefore)
       throw new Error('沉浸模式改变了阅读区域或位置')
-    readerChrome.hide()
-    readerChrome.pointer(true)
-    readerChrome.pointer(false)
+    readerControls.hide()
+    readerControls.pointer(true)
+    readerControls.pointer(false)
     if (chromeVisible) throw new Error('鼠标移开后工具栏应立即隐藏')
-    readerChrome.pointer(true)
+    readerControls.pointer(true)
     toggleAppearance()
-    readerChrome.pointer(false)
+    readerControls.pointer(false)
     await settleSelfTestLayout()
     if (!appearancePopover.classList.contains('open') || !chromeVisible) throw new Error('鼠标移开后设置不应被自动隐藏')
     if (getComputedStyle(document.getElementById('reading-status')).visibility !== 'visible') throw new Error('阅读状态栏不应被隐藏')

@@ -197,14 +197,14 @@ fn serve_io<R: Read, W: Write>(
             include_bytes!("reader.css"),
         );
     }
-    if path == "/reader-chrome.mjs" {
+    if path == "/reader-controls.mjs" {
         return write_bytes_response(
             writer,
             "200 OK",
             "text/javascript; charset=utf-8",
             Some("public, max-age=3600"),
             None,
-            include_bytes!("reader-chrome.mjs"),
+            include_bytes!("reader-controls.mjs"),
         );
     }
     if path == "/reader-settings.mjs" {
@@ -528,6 +528,11 @@ mod tests {
         assert!(html.contains("Referrer-Policy: no-referrer"));
 
         let reader_module = simulate_get("/reader.mjs", &books);
+        let controls = simulate_get("/reader-controls.mjs", &books);
+        assert!(controls.starts_with("HTTP/1.1 200 OK"));
+        assert!(controls.contains("Content-Type: text/javascript; charset=utf-8"));
+        assert!(controls.contains("export function createReaderControls"));
+        assert!(reader_module.contains("from '/reader-controls.mjs'"));
         let typography = simulate_get("/reader-typography.mjs", &books);
         assert!(typography.starts_with("HTTP/1.1 200 OK"));
         assert!(typography.contains("Content-Type: text/javascript; charset=utf-8"));

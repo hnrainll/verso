@@ -1,5 +1,5 @@
 // Reading starts unobstructed. Edge reveals are temporary; opening a tool pins the UI.
-export function createReaderChrome({ onChange, isBusy = () => false }) {
+export function createReaderControls({ onChange, isBusy = () => false }) {
   let visible = false
   let immersive = true
   const update = value => {
