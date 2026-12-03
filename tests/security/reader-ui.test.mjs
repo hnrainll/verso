@@ -10,7 +10,7 @@ const read = name => readFileSync(new URL(`../../src/${name}`, import.meta.url),
 function tokens() {
   const source = read('ui.rs')
   const values = new Map([...source.matchAll(/pub const (\w+): (?:u32|f32) = (0x[\da-f]+|[\d.]+);/g)].map(([, key, value]) => [key, Number(value)]))
-  const template = JSON.parse(source.match(/format!\(\s*("(?:[^"\\]|\\.)*")/s)[1])
+  const template = JSON.parse(source.match(/format!\(\s*(":root\{(?:[^"\\]|\\.)*")/s)[1])
   return template.replace(/\{([A-Z_]+)(:06x)?\}/g, (_, key, hex) => hex ? values.get(key).toString(16).padStart(6, '0') : values.get(key))
     .replaceAll('{{', '{').replaceAll('}}', '}')
 }
